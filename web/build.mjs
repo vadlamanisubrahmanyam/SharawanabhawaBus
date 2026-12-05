@@ -14,7 +14,7 @@ const html = `<!DOCTYPE html>
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <meta name="theme-color" content="#07090d">
 <meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes">
-<title>Safar Bus Simulator</title>
+<title>SharawanabhawaBus Simulator</title>
 <style>${css}</style></head>
 <body><canvas id="c"></canvas><div id="ui"></div>
 <script>${js}</script></body></html>`;

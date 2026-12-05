@@ -56,7 +56,7 @@ export class UI {
     const el = this.screen(`
       <div class="menu-bg"></div>
       <div class="menu">
-        <div class="title"><span class="logo">🚌</span><div><h1>SAFAR</h1><h2>BUS SIMULATOR</h2></div></div>
+        <div class="title"><span class="logo">🚌</span><div><h1>SHARAWANABHAWA</h1><h2>BUS SIMULATOR</h2></div></div>
         <div class="row money-row"><span class="chip">💰 ${this.fmt(d.money)}</span><button class="chip" id="ctry">${c.flag} ${c.name} ▾</button><span class="chip">🏢 ${esc(d.company)}</span></div>
         <div class="menu-grid">
           <button class="big primary" data-go="career"><b>▶ Career</b><small>Routes, passengers, timetable</small></button>

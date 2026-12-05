@@ -237,8 +237,8 @@ export function buildScenery(scene, road, ctx) {
     }
   }
   const ads = india
-    ? [['CHAI ☕ ₹10', 'DHABA 2 KM'], ['SHIV DHABA', 'PURE VEG'], ['DRIVE SLOW', 'LIVE LONG'], ['SAFAR BUS', 'BOOK NOW'], ['MASALA DOSA', 'NEXT EXIT'], ['SPEED THRILLS', 'BUT KILLS']]
-    : [['DINER', 'NEXT EXIT'], ['MOTEL', '2 KM'], ['DRIVE SAFE'], ['SAFAR BUS', 'BOOK NOW']];
+    ? [['CHAI ☕ ₹10', 'DHABA 2 KM'], ['SHIV DHABA', 'PURE VEG'], ['DRIVE SLOW', 'LIVE LONG'], ['SHARAWANABHAWA BUS', 'BOOK NOW'], ['MASALA DOSA', 'NEXT EXIT'], ['SPEED THRILLS', 'BUT KILLS']]
+    : [['DINER', 'NEXT EXIT'], ['MOTEL', '2 KM'], ['DRIVE SAFE'], ['SHARAWANABHAWA BUS', 'BOOK NOW']];
   const adCols = ['#c62828', '#1565c0', '#2e7d32', '#ef6c00', '#6a1b9a'];
   for (let s = 350; s < total - 100; s += 700 + R() * 500) {
     const sd = R() < 0.5 ? 1 : -1; if (biome === 'coastal' && sd < 0) continue;

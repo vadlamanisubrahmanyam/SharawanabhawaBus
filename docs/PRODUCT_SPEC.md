@@ -1,4 +1,4 @@
-# Safar Bus Simulator — Product Spec (v1.0)
+# SharawanabhawaBus Simulator — Product Spec (v1.0)
 
 *Owner: Product · Platform: Android (APK, sideload) + Web · Date: 2026-12-05*
 

@@ -3,7 +3,7 @@ import { BUSES, START_MONEY } from './data.js';
 const KEY = 'safarbus_save_v1';
 const DEFAULT = () => ({
   money: START_MONEY,
-  company: 'Safar Travels',
+  company: 'Sharawanabhawa Travels',
   owned: ['city'],
   bus: 'city',
   liveries: {},
@@ -25,6 +25,7 @@ export const store = {
     try { d = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (e) {}
     const def = DEFAULT();
     this.d = d ? { ...def, ...d, settings: { ...def.settings, ...(d.settings || {}) }, stats: { ...def.stats, ...(d.stats || {}) } } : def;
+    if (this.d.company === 'Safar Travels') this.d.company = def.company; // app was renamed
     return this.d;
   },
   save() { try { this.d.lastSeen = Date.now(); localStorage.setItem(KEY, JSON.stringify(this.d)); } catch (e) {} },

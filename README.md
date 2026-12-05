@@ -1,4 +1,4 @@
-# Safar Bus Simulator 🚌
+# SharawanabhawaBus Simulator 🚌
 
 A real-time 3D bus driving simulator built around Indian roads and cities. You can also switch to Indonesia,
 Turkey, USA, Germany or the UAE, and pick a road type: expressway, highway, city, village dirt, desert,
@@ -38,10 +38,10 @@ app/          Expo / React-Native shell: a full-screen WebView that runs the gam
   If Pages is off, only the `pages` job fails. The APK still builds.
 
 ## Getting the APK
-1. Open **GitHub Desktop** → *File → Add local repository…* → pick `D:\SubbuCode\MobileApps\SafarBus`.
+1. Open **GitHub Desktop** → *File → Add local repository…* → pick `D:\SubbuCode\MobileApps\SharawanabhawaBus`.
 2. Click **Publish repository** (keep it private if you like).
-3. On github.com, open the repo → **Actions** → wait for **Build Safar Bus (APK + website)** to turn green (about 10 minutes).
-4. Open the run → **Artifacts** → download **SafarBus-apk** → unzip → copy `SafarBus.apk` to the phone and install it (allow "install unknown apps").
+3. On github.com, open the repo → **Actions** → wait for **Build SharawanabhawaBus (APK + website)** to turn green (about 10 minutes).
+4. Open the run → **Artifacts** → download **SharawanabhawaBus-apk** → unzip → copy `SharawanabhawaBus.apk` to the phone and install it (allow "install unknown apps").
 
 Signing uses the committed keystore `app/keystore/release.keystore` (alias `safarbus`, password `safarBus2026`), so updates install over the old version.
 

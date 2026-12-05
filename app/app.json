@@ -1,7 +1,7 @@
 {
   "expo": {
-    "name": "Safar Bus",
-    "slug": "safarbus",
+    "name": "SharawanabhawaBus",
+    "slug": "sharawanabhawabus",
     "version": "1.0.0",
     "orientation": "landscape",
     "icon": "./assets/icon.png",
@@ -13,7 +13,7 @@
       "backgroundColor": "#07090d"
     },
     "android": {
-      "package": "com.subbu.safarbus",
+      "package": "com.subbu.sharawanabhawabus",
       "versionCode": 1,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",

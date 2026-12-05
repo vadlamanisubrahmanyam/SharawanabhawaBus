@@ -18,7 +18,7 @@ input[type=color]{width:64px;height:38px;border:none;background:none;padding:0}
 .menu{position:relative;max-width:980px;margin:0 auto;padding:4vh 20px}
 .title{display:flex;align-items:center;gap:16px}
 .title .logo{font-size:64px;filter:drop-shadow(0 4px 10px rgba(255,150,0,.5))}
-.title h1{margin:0;font-size:48px;letter-spacing:8px;background:linear-gradient(90deg,#ff9933,#fff 50%,#138808);-webkit-background-clip:text;background-clip:text;color:transparent;font-weight:900}
+.title h1{margin:0;font-size:40px;letter-spacing:3px;background:linear-gradient(90deg,#ff9933,#fff 50%,#138808);-webkit-background-clip:text;background-clip:text;color:transparent;font-weight:900}
 .title h2{margin:0;font-size:15px;letter-spacing:6px;color:#9fb1c9}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0}
 .money-row{margin:16px 0}
@@ -160,5 +160,5 @@ em.bad,.bad{color:#ff8a80}em.ok,.ok{color:#b9f6ca}
  .right-ctl .gas{height:110px}.right-ctl .brake{height:76px}
  #mapbox{width:120px;height:120px}.mapbtns button{width:28px;height:23px;font-size:12px}.bars2{top:132px;width:120px}
  .pill{font-size:12px;padding:4px 8px}.top{right:135px}
- .title h1{font-size:34px}.title .logo{font-size:44px}
+ .title h1{font-size:24px;letter-spacing:2px}.title .logo{font-size:44px}
 }
