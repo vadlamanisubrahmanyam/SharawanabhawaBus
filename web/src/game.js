@@ -317,7 +317,8 @@ export class Game {
     const yf = ground(b.x + fx * hl, b.z + fz * hl), yr = ground(b.x - fx * hl, b.z - fz * hl);
     b.y = (yf + yr) / 2;
     b.pitch = Math.atan2(yf - yr, hl * 2);
-    b.offroad = Math.abs(b.lat) > H + 0.5;
+    // the bus-stop bay and fuel forecourt are paved, so they don't count as off-road
+    b.offroad = Math.abs(b.lat) > H + 0.5 && !(pad && road.fwdSign * b.lat > 0);
     // suspension & bumps
     const bumpy = (this.road.def.bump + (b.offroad ? 0.5 : 0)) * Math.min(1, sp / 15);
     if (Math.random() < bumpy * dt * 8) b.bounceV += (Math.random() - 0.5) * bumpy * 2;

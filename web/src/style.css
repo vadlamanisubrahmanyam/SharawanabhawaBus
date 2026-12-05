@@ -103,6 +103,8 @@ em.bad,.bad{color:#ff8a80}em.ok,.ok{color:#b9f6ca}
 .gears button.on{background:#2e7d32;border-color:#66bb6a}
 .right-ctl .ib{grid-row:1}
 .door{position:absolute;right:178px;bottom:180px}
+.door::after{content:attr(data-state);position:absolute;bottom:-15px;left:0;right:0;text-align:center;font-size:10px;font-weight:700;letter-spacing:1px;color:#fff;text-shadow:0 1px 2px #000}
+.door.on{background:rgba(255,159,28,.9)}
 .door.pulse{animation:pulse .6s infinite alternate;background:rgba(0,150,255,.8)}
 #hb{position:absolute;right:178px;bottom:120px}
 .horn{position:absolute;right:178px;bottom:60px}

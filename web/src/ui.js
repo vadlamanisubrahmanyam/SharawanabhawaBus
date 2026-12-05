@@ -397,6 +397,8 @@ export class UI {
     const b = this.game.b;
     if (!b.doors && Math.abs(b.v) > 1.5) { this.toast('Stop the bus before opening doors', 1.5, 'bad'); return; }
     b.doors = !b.doors; this.audio.door();
+    this.toast(b.doors ? '🚪 Doors open' : '🚪 Doors closed', 1.2, b.doors ? '' : 'good');
+    this.hudT = 0;
   }
   gear(gr) {
     const b = this.game.b;
@@ -501,7 +503,8 @@ export class UI {
       const dist = Math.max(0, stp.s - b.s);
       const late = g.t - game.sched[g.nextStop];
       const due = game.cfg.mode === 'career' && g.nextStop > 0 ? (late > 0 ? ` <em class="bad">late ${fmtT(late)}</em>` : ` <em class="ok">due ${fmtT(-late)}</em>`) : '';
-      const action = Math.abs(stp.s - b.s) < 11 ? (g.boarding && g.boarding.done ? ' · 🚪 close doors' : b.doors ? ' · boarding…' : ' · 🚪 open doors') : '';
+      const done = g.boarding && g.boarding.done;
+      const action = Math.abs(stp.s - b.s) < 11 ? (done ? (b.doors ? ' · 🚪 tap to close doors' : ' · ✅ doors closed — drive on') : b.doors ? ' · boarding…' : ' · 🚪 tap to open doors') : '';
       $('#next', E).innerHTML = `🚏 ${esc(stp.name)} · ${dist < 1000 ? Math.round(dist) + ' m' : (dist / 1000).toFixed(1) + ' km'}${due}${action}`;
     } else $('#next', E).textContent = '🏁 Route complete';
     const lim = game.road.def.limit;
@@ -511,7 +514,9 @@ export class UI {
     $('#dmg', E).style.setProperty('--w', b.damage + '%');
     $('#lights', E).classList.toggle('on', b.lights); $('#indL', E).classList.toggle('on', b.ind === 1); $('#indR', E).classList.toggle('on', b.ind === 2);
     $('#haz', E).classList.toggle('on', b.hazard); $('#wip', E).classList.toggle('on', b.wipers); $('#door', E).classList.toggle('on', b.doors);
-    $('#door', E).classList.toggle('pulse', !!stp && Math.abs(stp.s - b.s) < 11 && Math.abs(b.v) < 0.4 && (!b.doors || (g.boarding && g.boarding.done)));
+    const needOpen = !b.doors && !g.boarding, needClose = b.doors && !!(g.boarding && g.boarding.done);
+    $('#door', E).classList.toggle('pulse', !!stp && Math.abs(stp.s - b.s) < 11 && Math.abs(b.v) < 0.4 && (needOpen || needClose));
+    $('#door', E).dataset.state = b.doors ? 'OPEN' : 'SHUT';
     this.drawMap(game);
   }
 

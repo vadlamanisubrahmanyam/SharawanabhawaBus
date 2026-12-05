@@ -66,10 +66,17 @@ export class Traffic {
         if (d > -0.5 && d < gap) { gap = d; leadV = q.v; }
       }
       // the player's bus is an obstacle too
-      if (Math.abs(bus.lat - o.lat) < (bus.W + o.W) / 2 + 0.4) {
+      // same-direction traffic keeps a safety margin; oncoming traffic only stops if the bus is really in its lane
+      const margin = o.dir === bus.dirSign ? 0.4 : -0.15;
+      if (Math.abs(bus.lat - o.lat) < (bus.W + o.W) / 2 + margin) {
         const d = (bus.s - o.s) * o.dir - (bus.L + o.L) / 2;
         if (d > -1 && d < gap) { gap = d; leadV = Math.max(0, bus.v * o.dir * bus.dirSign); if (d < 25 && o.honk <= 0 && bus.v < 1) { o.honk = 6; } }
       }
+      // oncoming traffic squeezes toward its own road edge to let the bus through bends
+      const home = road.laneLat(o.dir, o.lane);
+      if (o.dir !== bus.dirSign && Math.abs((bus.s - o.s) * o.dir) < 45 && Math.abs(bus.lat - home) < (bus.W + o.W) / 2 + 0.6) {
+        o.tlat = home + Math.sign(home) * Math.min(1.3, road.H - Math.abs(home) - o.W / 2 + 0.3);
+      } else if (o.tlat !== home && o.dir !== bus.dirSign) o.tlat = home;
       for (const a of this.animals) {
         if (Math.abs(a.lat - o.lat) > 1.8) continue;
         const d = (a.s - o.s) * o.dir - 2;
@@ -121,8 +128,11 @@ export class Traffic {
       if (Math.abs(o.s - bus.s) < (bus.L + o.L) / 2 && Math.abs(o.lat - bus.lat) < (bus.W + o.W) / 2 - 0.15) {
         const rel = Math.abs(bus.v * bus.dirSign - o.v * o.dir);
         onHit(rel, o.type);
-        o.stop = 3; o.v = 0;
-        o.s += Math.sign(o.s - bus.s || 1) * 1.5;
+        // move the vehicle clear of the bus so one bump doesn't turn into repeated crashes
+        const side = Math.sign(o.s - bus.s || 1);
+        o.s = bus.s + side * ((bus.L + o.L) / 2 + 1.5);
+        if (side * bus.dirSign > 0 && o.dir === bus.dirSign) { o.v = Math.max(o.v, Math.abs(bus.v) + 3); o.stop = 0; }
+        else { o.v = 0; o.stop = 2; }
         return true;
       }
     }
