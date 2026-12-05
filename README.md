@@ -16,10 +16,11 @@ The full product spec and competitor scan is in [docs/PRODUCT_SPEC.md](docs/PROD
 - **Rules and economy**: speed cameras, toll plazas with barriers, fuel stations, speed breakers, potholes, collision and wrong-side fines, damage and repairs.
 - **Garage**: 6 buses (City, Mini, Express, Sleeper, Luxury multi-axle, Double decker), a livery painter and 4 horns, including a musical desi horn.
 - **Company**: name your company and hire drivers who earn while you play and while you're away.
+- **Navigation map**: north-up (default) or heading-up, 4 styles (Map, Satellite, Terrain with contours, Night), 5 zoom levels, compass and scale bar. Tap the minimap (or press M) for a full-screen route map with pan/pinch zoom, every stop, fuel, toll and speed cameras.
 - **Controls**: touch steering wheel (tap the centre to honk), left/right buttons, or tilt; pedals, D/N/R gears and handbrake. On desktop: the keyboard.
 
 ### Keyboard (browser)
-↑/W accelerate · ↓/S brake · ←/→ or A/D steer · Space handbrake · H horn · O doors · C/V camera · Q/E indicators · Z hazard · L lights · I wipers · R reverse · N neutral · P/Esc pause
+↑/W accelerate · ↓/S brake · ←/→ or A/D steer · Space handbrake · H horn · O doors · C/V camera · Q/E indicators · Z hazard · L lights · I wipers · M map · R reverse · N neutral · P/Esc pause
 
 ## Project layout
 ```

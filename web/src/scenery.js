@@ -84,31 +84,37 @@ export function buildScenery(scene, road, ctx) {
       }
     }
   };
+  // footprints for the map: trees [x,z,r,kind], buildings [x,z,w,d,rot,color]
+  const feat = { trees: [], bldg: [] };
   const tree = (x, y, z, big = 1, col) => {
     const h = (2.5 + R() * 3) * big;
     trunk.add(x, y, z, 0, 1, h, 1);
     const r = (1.6 + R() * 1.6) * big;
     crown.add(x, y + h + r * 0.6, z, R() * 3, r, r * 0.85, r, col || new THREE.Color().setHSL(0.25 + R() * 0.08, 0.45 + R() * 0.2, 0.22 + R() * 0.12));
+    feat.trees.push([x, z, r, 0]);
   };
   const pineTree = (x, y, z, snowy) => {
-    const h = 6 + R() * 9; trunk.add(x, y, z, 0, 0.8, 1.5, 0.8);
+    const h = 6 + R() * 9; trunk.add(x, y, z, 0, 0.8, 1.5, 0.8); feat.trees.push([x, z, h * 0.28, snowy ? 2 : 1]);
     pine.add(x, y + 1, z, 0, h * 0.28, h, h * 0.28, snowy ? new THREE.Color().setHSL(0.35, 0.15, 0.55 + R() * 0.2) : new THREE.Color().setHSL(0.33, 0.45, 0.16 + R() * 0.08));
   };
   const palm = (x, y, z) => {
     const h = 6 + R() * 5, lean = (R() - 0.5) * 0.3;
     trunk.add(x, y, z, 0, 0.7, h, 0.7);
     palmLeaf.add(x, y + h, z, R() * 3, 3 + R(), 1, 3 + R());
+    feat.trees.push([x, z, 3, 0]);
   };
   const building = (x, y, z, rot, sd, tall) => {
     const w = 7 + R() * 10, d = 7 + R() * 8, h = tall ? 8 + R() * R() * 45 : 4 + R() * 9;
     const cols = india ? ['#f5cba7', '#f9e79f', '#aed6f1', '#d7bde2', '#f5b7b1', '#a9dfbf', '#fdfefe', '#e5e8e8'] : ['#d5d8dc', '#f2f3f4', '#cacfd2', '#d6c7b0', '#e8dccb'];
-    bldg.add(x, y - 0.5, z, rot, w, h, d, cols[Math.floor(R() * cols.length)]);
+    const c = cols[Math.floor(R() * cols.length)];
+    bldg.add(x, y - 0.5, z, rot, w, h, d, c); feat.bldg.push([x, z, w, d, rot, c]);
   };
   const hutAt = (x, y, z, rot) => {
     const w = 3 + R() * 2.5;
     const cols = ['#e8d5b0', '#d9b38c', '#f0e0c0', '#b0c4de', '#f4d03f'];
     hut.add(x, y - 0.2, z, rot, w, 2.4, w * 0.8, cols[Math.floor(R() * cols.length)]);
-    roof.add(x, y + 2.2, z, rot, w * 0.95, 2.2, w * 0.8, R() < 0.5 ? '#8d6e63' : '#b71c1c');
+    const rc = R() < 0.5 ? '#8d6e63' : '#b71c1c';
+    roof.add(x, y + 2.2, z, rot, w * 0.95, 2.2, w * 0.8, rc); feat.bldg.push([x, z, w, w * 0.8, rot, rc]);
   };
 
   // ---- biome dressing ----
@@ -163,7 +169,7 @@ export function buildScenery(scene, road, ctx) {
   for (const b of [trunk, crown, pine, palmLeaf, rock, cactus, bldg, hut, roof, pole, lamp, lampArm, haystack]) b.build(scene, quality === 'high');
 
   // ---- gameplay landmarks ----
-  const out = { stops: [], tolls: [], fuels: [], cameras: [], breakers: [], potholes: [], signs: [], lampsMat: lamp.mat };
+  const out = { stops: [], tolls: [], fuels: [], cameras: [], breakers: [], potholes: [], signs: [], lampsMat: lamp.mat, feat };
   const nStops = route.stops.length;
   const first = 70, last = total - 70;
   route.stops.forEach((name, k) => {

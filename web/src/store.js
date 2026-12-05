@@ -15,7 +15,7 @@ const DEFAULT = () => ({
   best: {},
   country: 'india',
   damage: 0,
-  settings: { quality: 'med', steer: 'wheel', sens: 1, units: 'kmh', mirrors: true, volume: 0.8, density: 'med', camera: 'cockpit', drive: 'auto', hud: true },
+  settings: { quality: 'med', steer: 'wheel', sens: 1, units: 'kmh', mirrors: true, volume: 0.8, density: 'med', camera: 'cockpit', drive: 'auto', hud: true, mapMode: 'north', mapStyle: 'road', mapZoom: 2 },
 });
 
 export const store = {

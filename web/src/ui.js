@@ -2,6 +2,7 @@
 import { COUNTRIES, ROAD_TYPES, BUSES, HORNS, WEATHERS, TIMES, VIEW_NAMES, DRIVER_COST } from './data.js';
 import { fmtMoney, clamp } from './util.js';
 import { DS } from './road.js';
+import { NavMap, MAP_STYLES, nextStyle, drawCompass, drawScale } from './map.js';
 
 const $ = (sel, el = document) => el.querySelector(sel);
 const h = (html) => { const t = document.createElement('template'); t.innerHTML = html.trim(); return t.content.firstElementChild; };
@@ -41,6 +42,7 @@ export class UI {
     return el;
   }
   back() {
+    if (this.closeMap) { this.closeMap(); return; }
     if (this.hudEl) { this.togglePause(); return; }
     if (this.current === 'menu') { try { window.ReactNativeWebView && window.ReactNativeWebView.postMessage('exit'); } catch (e) {} return; }
     this.menu();
@@ -278,6 +280,8 @@ export class UI {
         ${o('drive', { label: 'Driving side', v: [['auto', 'By country'], ['left', 'Keep left'], ['right', 'Keep right']] })}
         ${o('volume', { label: 'Volume', v: [['0', 'Mute'], ['0.4', 'Low'], ['0.8', 'Normal'], ['1.2', 'Loud']] })}
         ${o('hud', { label: 'HUD', v: [['true', 'Full'], ['false', 'Minimal']] })}
+        ${o('mapMode', { label: 'Map orientation', v: [['north', 'North up'], ['heading', 'Heading up']] })}
+        ${o('mapStyle', { label: 'Map style', v: Object.entries(MAP_STYLES).map(([k, v]) => [k, v.icon + ' ' + v.name]) })}
       </div>
       <button class="danger" id="reset">Reset all progress</button></div>`);
     el.querySelectorAll('[data-s]').forEach((b) => b.onclick = () => {
@@ -302,7 +306,7 @@ export class UI {
         <p><b>Earn:</b> each ticket pays a fare. Arriving on time at a stop pays a bonus. A smooth ride (no harsh braking, no fast cornering, no crashes) gives more ★ and a bigger trip bonus.</p>
         <p><b>Lose:</b> speed-camera fines, collision fines, breaking toll barriers, wrong-side driving, missing stops, hitting animals. Refuel ⛽ by stopping at the fuel station forecourt.</p>
         <p><b>Touch:</b> turn the steering wheel (tap its centre to sound the horn) · right pedal = accelerate · left pedal = brake · D/N/R gear · drag the screen to look around · 🎥 to change view.</p>
-        <p><b>Keyboard:</b> ↑/W accelerate · ↓/S brake · ←→/A D steer · Space handbrake · H horn · O doors · C / V camera · Q / E indicators · Z hazard · L headlights · I wipers · R reverse · N neutral · P / Esc pause.</p>
+        <p><b>Keyboard:</b> ↑/W accelerate · ↓/S brake · ←→/A D steer · Space handbrake · H horn · O doors · C / V camera · M map · Q / E indicators · Z hazard · L headlights · I wipers · R reverse · N neutral · P / Esc pause.</p>
         <p><b>India tips:</b> honk at cows and they move · slow down for speed breakers · toll plazas open when you roll in below 20 km/h · drive on the LEFT.</p>
       </div></div>`);
   }
@@ -322,7 +326,8 @@ export class UI {
         <div class="pill wide" id="next"></div>
         <div class="limit" id="limit"></div>
       </div>
-      <canvas id="map" width="300" height="300"></canvas>
+      <div id="mapbox"><canvas id="map" width="300" height="300"></canvas>
+        <div class="mapbtns"><button id="mMode" title="North up / heading up">N</button><button id="mStyle" title="Map style">🗺️</button><button id="mZin">+</button><button id="mZout">−</button><button id="mFull" title="Full map">⛶</button></div></div>
       <div class="bars2"><div><span>⛽</span><i id="fuel"></i></div><div><span>🔧</span><i id="dmg"></i></div></div>
       <div class="side">
         <button class="ib" id="cam" title="Camera">🎥</button>
@@ -384,6 +389,15 @@ export class UI {
     el.addEventListener('pointerdown', this._down); window.addEventListener('pointermove', this._move); window.addEventListener('pointerup', this._up);
     this.dragging = () => !!drag;
     this.mapCtx = $('#map', el).getContext('2d');
+    this.nav = new NavMap(g);
+    const ms = this.store.d.settings;
+    const mapTap = (id, fn) => $(id, el).addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); this.click(); fn(); this.hudT = 0; this.store.save(); });
+    mapTap('#mMode', () => { ms.mapMode = ms.mapMode === 'north' ? 'heading' : 'north'; this.toast(ms.mapMode === 'north' ? 'Map: north up' : 'Map: heading up', 1.2); });
+    mapTap('#mStyle', () => { ms.mapStyle = nextStyle(ms.mapStyle); this.toast('Map: ' + MAP_STYLES[ms.mapStyle].name, 1.2); });
+    mapTap('#mZin', () => { ms.mapZoom = Math.min(4, ms.mapZoom + 1); });
+    mapTap('#mZout', () => { ms.mapZoom = Math.max(0, ms.mapZoom - 1); });
+    mapTap('#mFull', () => this.openMap());
+    $('#map', el).addEventListener('pointerdown', (e) => { e.preventDefault(); this.click(); this.openMap(); });
     this.spdCtx = $('#speedo', el).getContext('2d');
     this.hudT = 0;
     this.showView(g.view);
@@ -552,28 +566,97 @@ export class UI {
   }
 
   drawMap(game) {
-    const g = this.mapCtx, S = 300, c = S / 2, road = game.road, b = game.b, sc = 0.45;
-    g.clearRect(0, 0, S, S);
-    g.save(); g.beginPath(); g.arc(c, c, c - 2, 0, 7); g.fillStyle = 'rgba(20,28,24,0.75)'; g.fill(); g.clip();
-    g.translate(c, c); g.rotate(b.yaw + Math.PI); g.scale(-1, 1);
-    const tx = (i) => (road.x[i] - b.x) * sc, tz = (i) => (road.z[i] - b.z) * sc;
-    const i0 = Math.max(0, b.i - 180), i1 = Math.min(road.N - 1, b.i + 260);
-    g.lineCap = 'round'; g.lineJoin = 'round';
-    g.strokeStyle = '#9e9e9e'; g.lineWidth = road.H * 2 * sc + 3; g.beginPath();
-    for (let i = i0; i <= i1; i += 2) { if (i === i0) g.moveTo(tx(i), tz(i)); else g.lineTo(tx(i), tz(i)); } g.stroke();
-    g.strokeStyle = '#ffb300'; g.lineWidth = 3; g.beginPath();
-    for (let i = Math.max(i0, b.i); i <= i1; i += 2) { if (i === Math.max(i0, b.i)) g.moveTo(tx(i), tz(i)); else g.lineTo(tx(i), tz(i)); } g.stroke();
-    game.world.stops.forEach((st, k) => {
-      const i = Math.round(st.s / DS); if (i < i0 || i > i1) return;
-      g.fillStyle = k === game.g.nextStop ? '#40c4ff' : k < game.g.nextStop ? '#666' : '#fff';
-      g.beginPath(); g.arc(tx(i), tz(i), 7, 0, 7); g.fill();
+    const st = this.store.d.settings, ctx = this.mapCtx, S = 300;
+    const ZOOMS = [0.18, 0.3, 0.5, 0.85, 1.4];
+    const sc = ZOOMS[clamp(st.mapZoom, 0, 4)] * 2; // canvas is drawn at 2x
+    const heading = st.mapMode === 'heading';
+    const rot = heading ? game.b.yaw : 0;
+    this.nav.draw(ctx, S, S, game.b.x, game.b.z, { sc, rot, style: st.mapStyle, circle: true, traffic: true, small: true, offY: heading ? S * 0.18 : 0 });
+    const dark = st.mapStyle === 'night' || st.mapStyle === 'satellite';
+    ctx.strokeStyle = 'rgba(255,255,255,0.85)'; ctx.lineWidth = 4; ctx.beginPath(); ctx.arc(S / 2, S / 2, S / 2 - 2, 0, 7); ctx.stroke();
+    ctx.save(); ctx.scale(2, 2); drawCompass(ctx, 128, 22, rot, dark); drawScale(ctx, 40, 132, sc / 2, dark); ctx.restore();
+    const mm = $('#mMode', this.hudEl); if (mm) mm.textContent = heading ? '⬆' : 'N';
+  }
+
+  // ------------------------------------------------------------ full-screen route map
+  openMap() {
+    const game = this.game; if (!game || !this.hudEl || $('#fullmap', this.hudEl)) return;
+    const wasPaused = game.paused; game.paused = true;
+    const st = this.store.d.settings, r = game.road, b = game.b;
+    const stops = game.world.stops;
+    const el = h(`<div id="fullmap" class="fullmap">
+      <canvas id="fmc"></canvas>
+      <div class="fm-top">
+        <button id="fmClose" class="fm-x">✕</button>
+        <div class="fm-title"><b>${esc(game.route.from)} → ${esc(game.route.to)}</b><small>${ROAD_TYPES[r.type].name} · ${(stops[stops.length - 1].s / 1000 - stops[0].s / 1000).toFixed(1)} km · ${stops.length} stops</small></div>
+        <div class="fm-styles">${Object.entries(MAP_STYLES).map(([k, v]) => `<button data-st="${k}" class="${k === st.mapStyle ? 'on' : ''}">${v.icon} ${v.name}</button>`).join('')}</div>
+      </div>
+      <div class="fm-side"><h4>Stops</h4><ol id="fmStops"></ol>
+        <label class="fm-chk"><input type="checkbox" id="fmTraffic" checked> Show traffic</label>
+        <label class="fm-chk"><input type="checkbox" id="fmLabels" checked> Show labels</label></div>
+      <div class="fm-zoom"><button id="fmIn">+</button><button id="fmOut">−</button><button id="fmMe" title="Centre on bus">◎</button><button id="fmFit" title="Whole route">⤢</button></div>
+    </div>`);
+    this.hudEl.appendChild(el);
+    const cv = $('#fmc', el), ctx = cv.getContext('2d');
+    const view = { cx: 0, cz: 0, sc: 1 };
+    const fit = () => {
+      const w = cv.clientWidth, hh = cv.clientHeight, bb = r.bounds;
+      view.cx = (bb.minX + bb.maxX) / 2; view.cz = (bb.minZ + bb.maxZ) / 2;
+      view.sc = Math.min(w / (bb.maxX - bb.minX + 200), hh / (bb.maxZ - bb.minZ + 200));
+    };
+    const draw = () => {
+      const dpr = Math.min(2, window.devicePixelRatio || 1), w = cv.clientWidth, hh = cv.clientHeight;
+      if (cv.width !== Math.round(w * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(hh * dpr); }
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.save(); ctx.scale(dpr, dpr);
+      this.nav.draw(ctx, w, hh, view.cx, view.cz, { sc: view.sc, rot: 0, style: st.mapStyle, traffic: $('#fmTraffic', el).checked, labels: $('#fmLabels', el).checked });
+      const dark = st.mapStyle === 'night' || st.mapStyle === 'satellite';
+      drawCompass(ctx, w - 30, hh - 120, 0, dark); drawScale(ctx, 16, hh - 16, view.sc, dark);
+      ctx.restore();
+    };
+    // stop list
+    $('#fmStops', el).innerHTML = stops.map((sp, i) => {
+      const d = sp.s - b.s, done = i < game.g.nextStop, next = i === game.g.nextStop;
+      return `<li class="${done ? 'done' : ''} ${next ? 'next' : ''}" data-i="${i}"><b>${esc(sp.name)}</b><small>${done ? 'served' : d > 0 ? (d < 1000 ? Math.round(d) + ' m' : (d / 1000).toFixed(1) + ' km') + ' ahead' : 'here'}</small></li>`;
+    }).join('');
+    el.querySelectorAll('#fmStops li').forEach((li) => li.onclick = () => { const sp = stops[+li.dataset.i]; view.cx = sp.pos.x; view.cz = sp.pos.z; view.sc = Math.max(view.sc, 1.2); draw(); });
+    fit(); draw();
+    // gestures: drag to pan, wheel / pinch to zoom
+    const pts = new Map(); let pinch = 0;
+    const zoomAt = (f, sx, sy) => {
+      const w = cv.clientWidth, hh = cv.clientHeight;
+      const ns = clamp(view.sc * f, 0.03, 6);
+      // keep the point under the cursor fixed (screen x grows to the east = -x, y to the south = -z)
+      const wx = view.cx - (sx - w / 2) / view.sc, wz = view.cz - (sy - hh / 2) / view.sc;
+      view.sc = ns; view.cx = wx + (sx - w / 2) / ns; view.cz = wz + (sy - hh / 2) / ns; draw();
+    };
+    cv.addEventListener('pointerdown', (e) => { cv.setPointerCapture(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]); if (pts.size === 2) { const [a, c] = [...pts.values()]; pinch = Math.hypot(a[0] - c[0], a[1] - c[1]); } });
+    cv.addEventListener('pointermove', (e) => {
+      if (!pts.has(e.pointerId)) return;
+      const prev = pts.get(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]);
+      if (pts.size === 1) { view.cx += (e.clientX - prev[0]) / view.sc; view.cz += (e.clientY - prev[1]) / view.sc; draw(); }
+      else if (pts.size === 2) {
+        const [a, c] = [...pts.values()]; const dd = Math.hypot(a[0] - c[0], a[1] - c[1]);
+        if (pinch > 0) { const rc = cv.getBoundingClientRect(); zoomAt(dd / pinch, (a[0] + c[0]) / 2 - rc.left, (a[1] + c[1]) / 2 - rc.top); }
+        pinch = dd;
+      }
     });
-    for (const f of game.world.fuels) { const i = Math.round(f.s / DS); if (i >= i0 && i <= i1) { g.fillStyle = '#ff5252'; g.fillRect(tx(i) - 5, tz(i) - 5, 10, 10); } }
-    g.fillStyle = '#ffeb3b';
-    for (const o of game.traffic.list) { const p = {}; road.pointAt(o.s, o.lat, p); g.fillRect((p.x - b.x) * sc - 2.5, (p.z - b.z) * sc - 2.5, 5, 5); }
-    g.restore();
-    g.fillStyle = '#00e676'; g.beginPath(); g.moveTo(c, c - 12); g.lineTo(c - 8, c + 9); g.lineTo(c + 8, c + 9); g.closePath(); g.fill();
-    g.strokeStyle = 'rgba(255,255,255,0.4)'; g.lineWidth = 3; g.beginPath(); g.arc(c, c, c - 2, 0, 7); g.stroke();
+    const up = (e) => { pts.delete(e.pointerId); pinch = 0; };
+    cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
+    cv.addEventListener('wheel', (e) => { e.preventDefault(); const rc = cv.getBoundingClientRect(); zoomAt(e.deltaY < 0 ? 1.2 : 1 / 1.2, e.clientX - rc.left, e.clientY - rc.top); }, { passive: false });
+    const W2 = () => [cv.clientWidth / 2, cv.clientHeight / 2];
+    $('#fmIn', el).onclick = () => zoomAt(1.4, ...W2());
+    $('#fmOut', el).onclick = () => zoomAt(1 / 1.4, ...W2());
+    $('#fmMe', el).onclick = () => { view.cx = b.x; view.cz = b.z; view.sc = Math.max(view.sc, 1); draw(); };
+    $('#fmFit', el).onclick = () => { fit(); draw(); };
+    $('#fmTraffic', el).onchange = draw; $('#fmLabels', el).onchange = draw;
+    el.querySelectorAll('[data-st]').forEach((bt) => bt.onclick = () => {
+      this.click(); st.mapStyle = bt.dataset.st; this.store.save();
+      el.querySelectorAll('[data-st]').forEach((x) => x.classList.toggle('on', x === bt)); draw();
+    });
+    const ro = new ResizeObserver(() => draw()); ro.observe(cv);
+    this.closeMap = () => { ro.disconnect(); el.remove(); this.closeMap = null; game.paused = wasPaused; this.hudT = 0; };
+    $('#fmClose', el).onclick = () => { this.click(); this.closeMap(); };
   }
 
   toast(text, dur = 2.5, kind = '') {
@@ -641,7 +724,8 @@ export class UI {
         case 'KeyI': g.b.wipers = !g.b.wipers; break;
         case 'KeyR': this.gear(g.b.gear === 'R' ? 'D' : 'R'); break;
         case 'KeyN': this.gear(g.b.gear === 'N' ? 'D' : 'N'); break;
-        case 'KeyP': case 'Escape': this.togglePause(); break;
+        case 'KeyM': if (this.closeMap) this.closeMap(); else this.openMap(); break;
+        case 'KeyP': case 'Escape': if (this.closeMap) this.closeMap(); else this.togglePause(); break;
       }
       if (e.code.startsWith('Arrow') || e.code === 'Space') e.preventDefault();
     });

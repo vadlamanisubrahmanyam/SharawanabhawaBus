@@ -217,6 +217,7 @@ export class Road {
       const c = C(hgt, tmp.y, d, this.H, x, z, tmp.lat);
       col[k * 3] = c[0]; col[k * 3 + 1] = c[1]; col[k * 3 + 2] = c[2];
     }
+    this.tg.col = col;
     const idx = [];
     for (let iz = 0; iz < nz - 1; iz++) for (let ix = 0; ix < nx - 1; ix++) {
       const a = iz * nx + ix, b2 = a + 1, c = a + nx, d = c + 1;
