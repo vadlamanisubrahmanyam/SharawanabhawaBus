@@ -11,7 +11,7 @@ export class Traffic {
     this.max = { off: 0, low: 8, med: 16, high: 26 }[ctx.density] ?? 16;
     this.total = (road.N - 1) * DS;
     this.limit = road.def.limit / 3.6;
-    this.pos = {};
+    this.pos = {}; this.pos2 = {}; this.t = 0;
     this.spawnTimer = 0;
     const india = ctx.country.autos;
     const t = road.type;
@@ -43,15 +43,16 @@ export class Traffic {
     const lat = road.laneLat(dir, lane);
     for (const o of this.list) if (o.dir === dir && Math.abs(o.lat - lat) < 1.5 && Math.abs(o.s - s) < 25) return;
     const type = this.pickType();
-    const mesh = buildVehicle(type, R, this.ctx.country.truckArt); this.scene.add(mesh);
+    const mesh = buildVehicle(type, R, this.ctx.country.truckArt, this.ctx.night); this.scene.add(mesh);
     const f = type === 'truck' ? 0.7 : type === 'auto' ? 0.55 : type === 'bus' ? 0.8 : type === 'bike' ? 0.85 : 0.88 + R() * 0.2;
     const vmax = type === 'auto' ? Math.min(this.limit * f, 13) : this.limit * f;
-    this.list.push({ mesh, type, dir, lane, lat, tlat: lat, s, v: vmax * 0.8, vmax, L: mesh.userData.L, W: mesh.userData.W, stop: 0, honk: 0 });
+    this.list.push({ mesh, type, dir, lane, lat, tlat: lat, s, v: vmax * 0.8, vmax, L: mesh.userData.L, W: mesh.userData.W, stop: 0, honk: 0, pitch: 0, brk: 0, blink: 0, blinkR: false, wob: R() * 6.28 });
   }
   clear() { for (const o of this.list) this.scene.remove(o.mesh); this.list = []; }
 
   update(dt, bus, toll, audio) {
     const road = this.road, P = this.pos;
+    this.t += dt;
     if (this.max > 0) {
       this.spawnTimer -= dt;
       if (this.list.length < this.max && this.spawnTimer <= 0) { this.spawn(bus.s, this.list.length < this.max * 0.5 && bus.v < 1); this.spawnTimer = 0.35; }
@@ -94,20 +95,36 @@ export class Traffic {
           const nl = o.lane === 0 ? 1 : 0, nlat = road.laneLat(o.dir, nl);
           let clear = true; for (const q of this.list) if (q !== o && q.dir === o.dir && Math.abs(q.lat - nlat) < 1.8 && Math.abs(q.s - o.s) < 22) { clear = false; break; }
           if (Math.abs(bus.lat - nlat) < 2.5 && Math.abs(bus.s - o.s) < 22) clear = false;
-          if (clear) { o.lane = nl; o.tlat = nlat; }
+          if (clear) { o.blink = 2.6; o.blinkR = (nlat - o.lat) * o.dir > 0; o.lane = nl; o.tlat = nlat; }
         }
       }
       if (o.stop > 0) { o.stop -= dt; target = 0; }
       target = Math.max(0, target);
-      const acc = target > o.v ? 1.8 : -6.5;
+      const acc = target > o.v ? 1.8 : -6.5, v0 = o.v;
       o.v = target > o.v ? Math.min(target, o.v + acc * dt) : Math.max(target, o.v + acc * dt);
+      const a = (o.v - v0) / Math.max(dt, 1e-3);
+      o.brk = a < -0.6 || (o.v < 0.2 && target < 0.1) ? 0.35 : o.brk - dt;
+      o.pitch += ((a < -1 ? 0.028 : a > 0.6 ? -0.01 : 0) - o.pitch) * Math.min(1, dt * 4);
       o.lat += (o.tlat - o.lat) * Math.min(1, dt * 0.9);
       o.s += o.v * o.dir * dt;
       if (o.honk > 0) { if (o.honk > 5.9 && audio) audio.blip(o.type === 'truck' ? 220 : 460, 0.35, 'square', 0.06); o.honk -= dt; }
       if (o.s < 2 || o.s > this.total - 2 || o.s < bus.s - 300 || o.s > bus.s + 600) { this.scene.remove(o.mesh); this.list.splice(i, 1); continue; }
-      road.pointAt(o.s, o.lat, P);
-      o.mesh.position.set(P.x, P.y + 0.06, P.z);
-      o.mesh.rotation.y = P.h + (o.dir < 0 ? Math.PI : 0) + (o.tlat - o.lat) * 0.05 * o.dir;
+      const wob = o.type === 'auto' || o.type === 'bike' ? Math.sin((o.wob += dt * 0.8)) * 0.12 : 0;
+      road.pointAt(o.s, o.lat + wob, P);
+      o.mesh.position.set(P.x, P.y + 0.04, P.z);
+      // follow the road grade, dip on braking, squat on acceleration
+      const Pa = road.pointAt(o.s + 2, o.lat, this.pos2), ya = Pa.y, yb2 = road.pointAt(o.s - 2, o.lat, this.pos2).y;
+      const slope = -o.dir * Math.atan2(ya - yb2, 4);
+      o.mesh.rotation.set(slope + o.pitch, P.h + (o.dir < 0 ? Math.PI : 0) + (o.tlat - o.lat) * 0.05 * o.dir, o.type === 'bike' ? -Math.cos(o.wob) * 0.06 : 0);
+      const ud = o.mesh.userData;
+      if (ud.wheels) for (const w of ud.wheels) w.children[0].rotation.x += (o.v * dt) / w.userData.r;
+      if (ud.lamps) {
+        ud.lamps.tail.color.setHex(o.brk > 0 ? 0xff2418 : this.ctx.night ? 0x8a0a0a : 0x4a0505);
+        if (o.blink > 0) o.blink -= dt;
+        const on = o.blink > 0 && (this.t % 0.8) < 0.4;
+        ud.lamps.indL.color.setHex(on && !o.blinkR ? 0xffa000 : 0x5a3600);
+        ud.lamps.indR.color.setHex(on && o.blinkR ? 0xffa000 : 0x5a3600);
+      }
     }
     // animals wander, scared by horn
     for (const a of this.animals) {

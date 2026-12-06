@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { rng, canvasTex } from './util.js';
 import { DS } from './road.js';
+import { buildTerminus, inTerminus } from './terminus.js';
 
 const lam = (c, o = {}) => new THREE.MeshLambertMaterial({ color: c, ...o });
 const box = (w, h, d, m) => new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m);
@@ -75,6 +76,7 @@ export function buildScenery(scene, road, ctx) {
       const sides = both ? [1, -1] : [R() < 0.5 ? 1 : -1];
       for (const sd of sides) {
         const lat = sd * (H + minOff + R() * (maxOff - minOff));
+        if (inTerminus(road, s, lat, 10)) continue;
         road.pointAt(s, lat, tmp);
         if (!free(tmp.x, tmp.z, minOff * 0.8)) continue;
         if (biome === 'coastal' && sd < 0 && minOff > 6) continue; // sea side
@@ -156,6 +158,7 @@ export function buildScenery(scene, road, ctx) {
   for (let s = 20; s < total; s += lightsOn ? 38 : 55) {
     const sd = lightsOn ? ((s / 38) % 2 < 1 ? 1 : -1) : road.fwdSign;
     const lat = sd * (H + (lightsOn ? 1.2 : 3.5));
+    if (inTerminus(road, s, lat)) continue;
     road.pointAt(s, lat, tmp);
     const y = lightsOn ? tmp.y : ground(tmp.x, tmp.z);
     const ph = lightsOn ? 9 : 7.5;
@@ -174,6 +177,8 @@ export function buildScenery(scene, road, ctx) {
   const first = 70, last = total - 70;
   route.stops.forEach((name, k) => {
     const s = first + (last - first) * (k / (nStops - 1));
+    const term = k === 0 || k === nStops - 1;
+    if (term) buildTerminus(scene, road, s, name, { india, quality, night: ctx.night, lampMat: lamp.mat, seed: seed + k * 31, origin: k === 0, dest: route.to, from: route.from });
     const st = buildStop(scene, road, s, name, k === nStops - 1, k === 0);
     out.stops.push({ s, name, ...st });
   });
@@ -213,6 +218,7 @@ export function buildScenery(scene, road, ctx) {
   // milestones, limit signs, curve warnings, billboards
   const destName = route.to;
   for (let s = 150; s < total; s += 500) {
+    if (inTerminus(road, s, road.fwdSign * (H + 1.8))) continue;
     road.pointAt(s, road.fwdSign * (H + 1.8), tmp);
     const left = Math.max(0, Math.round((total - s) / 100) / 10);
     const ms = new THREE.Group();
@@ -226,7 +232,7 @@ export function buildScenery(scene, road, ctx) {
     ms.position.set(tmp.x, tmp.y, tmp.z); ms.rotation.y = tmp.h + Math.PI / 2 * road.fwdSign * 0; scene.add(ms);
   }
   const limitTex = canvasTex(128, 128, (g) => { g.fillStyle = '#fff'; g.beginPath(); g.arc(64, 64, 62, 0, 7); g.fill(); g.strokeStyle = '#d00'; g.lineWidth = 14; g.beginPath(); g.arc(64, 64, 54, 0, 7); g.stroke(); g.fillStyle = '#000'; g.font = 'bold 48px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(String(road.def.limit), 64, 68); });
-  for (let s = 40; s < total; s += 900) addSign(scene, road, s, limitTex, 1.0);
+  for (let s = 40; s < total; s += 900) if (!inTerminus(road, s, road.fwdSign * H)) addSign(scene, road, s, limitTex, 1.0);
   const curveTex = canvasTex(128, 128, (g) => { g.fillStyle = '#fff'; g.beginPath(); g.moveTo(64, 4); g.lineTo(124, 120); g.lineTo(4, 120); g.closePath(); g.fill(); g.strokeStyle = '#d00'; g.lineWidth = 10; g.stroke(); g.strokeStyle = '#000'; g.lineWidth = 9; g.beginPath(); g.moveTo(50, 105); g.lineTo(50, 70); g.quadraticCurveTo(50, 45, 75, 45); g.stroke(); });
   const hornTex = signTex(['BLOW', 'HORN'], '#fff', '#c00', 128, 128);
   let lastCurve = -999;
@@ -242,6 +248,7 @@ export function buildScenery(scene, road, ctx) {
   const adCols = ['#c62828', '#1565c0', '#2e7d32', '#ef6c00', '#6a1b9a'];
   for (let s = 350; s < total - 100; s += 700 + R() * 500) {
     const sd = R() < 0.5 ? 1 : -1; if (biome === 'coastal' && sd < 0) continue;
+    if (inTerminus(road, s, sd * (H + 10), 20)) continue;
     road.pointAt(s, sd * (H + 10), tmp);
     if (!free(tmp.x, tmp.z, 7)) continue;
     const y = ground(tmp.x, tmp.z);
@@ -267,6 +274,15 @@ function buildStop(scene, road, s, name, terminus, origin) {
   const t = {}; const lat = road.fwdSign * (road.H + 4.2);
   road.pointAt(s, lat, t);
   const g = new THREE.Group();
+  if (terminus || origin) {
+    // the terminal building provides the shelter; just hang the platform sign and lift onto the platform
+    const pf = new THREE.Mesh(new THREE.PlaneGeometry(2.2, 0.5), new THREE.MeshBasicMaterial({ map: signTex(['PLATFORM 1'], '#0d47a1', '#fff', 256, 64), side: THREE.DoubleSide }));
+    pf.position.set(0, 3.7, 0.6); g.add(pf);
+    g.position.set(t.x, t.y + 0.25, t.z);
+    g.rotation.y = t.h + (road.fwdSign < 0 ? -Math.PI / 2 : Math.PI / 2);
+    scene.add(g);
+    return { group: g, pos: new THREE.Vector3(t.x, t.y, t.z), bayLat: road.fwdSign * (road.H + 0.9) };
+  }
   const roofM = lam(terminus || origin ? 0x1565c0 : 0x2e7d32), postM = lam(0x777777);
   const roofW = terminus || origin ? 10 : 5;
   const rf = box(roofW, 0.15, 2.4, roofM); rf.position.y = 2.8; g.add(rf);

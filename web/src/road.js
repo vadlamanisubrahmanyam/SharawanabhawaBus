@@ -210,7 +210,15 @@ export class Road {
       const nr = this.nearest(x, z);
       this.project(x, z, nr.i, tmp);
       const d = Math.abs(tmp.lat) > Math.sqrt(nr.d2) ? Math.abs(tmp.lat) : Math.sqrt(nr.d2);
-      const hgt = this.biomeHeight(tmp.y, d, tmp.lat, x, z);
+      let hgt = this.biomeHeight(tmp.y, d, tmp.lat, x, z);
+      // level ground under the bus terminals
+      if (this.flats) for (const f of this.flats) {
+        const ds = Math.abs(tmp.s - f.s), li = tmp.lat * f.side;
+        if (ds < f.half + 30 && li > 0 && li < this.H + f.depth + 30) {
+          const w = smooth(f.half + 30, f.half + 4, ds) * smooth(this.H + f.depth + 30, this.H + f.depth + 4, li);
+          hgt = hgt + (tmp.y - 0.15 - hgt) * w;
+        }
+      }
       const k = iz * nx + ix;
       this.tg.h[k] = hgt;
       pos[k * 3] = x; pos[k * 3 + 1] = hgt; pos[k * 3 + 2] = z;

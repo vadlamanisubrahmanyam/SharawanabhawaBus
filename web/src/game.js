@@ -3,6 +3,8 @@ import * as THREE from 'three';
 import { Road, DS } from './road.js';
 import { buildScenery } from './scenery.js';
 import { buildBus, buildPerson, drawDash } from './models.js';
+import { setVehicleQuality } from './vehicles.js';
+import { terminusSpots, TERM } from './terminus.js';
 import { Traffic } from './traffic.js';
 import { ROAD_TYPES, BUSES, WEATHERS, TIMES } from './data.js';
 import { rng, hashStr, clamp, lerp } from './util.js';
@@ -31,6 +33,8 @@ export class Game {
     this.renderer.shadowMap.enabled = q === 'high';
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.autoClear = false;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.25;
     this.camera = new THREE.PerspectiveCamera(62, 1, 0.1, 2400);
     // mirrors
     const mw = q === 'low' ? 192 : 320;
@@ -64,6 +68,7 @@ export class Game {
       if (o.geometry) o.geometry.dispose();
       if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => { if (m.map) m.map.dispose(); m.dispose(); });
     });
+    if (this.envRT) { this.envRT.dispose(); this.envRT = null; }
     this.scene = null;
   }
 
@@ -77,11 +82,13 @@ export class Game {
     const side = set.drive === 'auto' ? country.side : set.drive; // auto | left | right
     this.lht = side === 'left';
     this.scene = new THREE.Scene();
+    setVehicleQuality(set.quality);
     const road = this.road = new Road(cfg.roadType, typeDef, seed, side);
+    road.flats = terminusSpots(road).map((s) => ({ s, half: TERM.half, depth: TERM.depth, side: road.fwdSign }));
     road.buildMeshes(this.scene, set.quality);
     const route = cfg.route || { from: 'Depot', to: 'Terminus', stops: ['Depot', 'Market', 'Junction', 'Temple Road', 'Terminus'] };
     this.route = route;
-    this.world = buildScenery(this.scene, road, { quality: set.quality, country, route, seed, india: country.autos });
+    this.world = buildScenery(this.scene, road, { quality: set.quality, country, route, seed, india: country.autos, night: cfg.time !== 'day' });
     this.setupSky(cfg.weather, cfg.time, typeDef);
     // bus
     this.busDef = BUSES.find((b) => b.id === cfg.busId);
@@ -126,7 +133,7 @@ export class Game {
         this.scene.add(p); stp.waiting.push(p);
       }
     });
-    this.traffic = new Traffic(this.scene, road, { seed, density: cfg.density || set.density, country });
+    this.traffic = new Traffic(this.scene, road, { seed, density: cfg.density || set.density, country, night: this.dark });
     for (let k = 0; k < 40; k++) this.traffic.update(0.05, { s: this.b.s, lat: 999, v: 0, W: 0, L: 0, dirSign: 1, horn: false }, null, null);
     this.weather = cfg.weather; this.makeParticles(cfg.weather);
     this.view = set.camera || 'cockpit';
@@ -140,7 +147,7 @@ export class Game {
 
   addDoor() {
     const d = this.busDef, side = this.lht ? 1 : -1;
-    const door = new THREE.Mesh(new THREE.BoxGeometry(0.05, d.hei - 0.75, 1.0), new THREE.MeshLambertMaterial({ color: 0x1a2530 }));
+    const door = new THREE.Mesh(new THREE.BoxGeometry(0.05, d.hei - 0.75, 1.0), new THREE.MeshStandardMaterial({ color: 0x0d141b, metalness: 0.85, roughness: 0.08 }));
     door.position.set(side * (d.wid / 2 + 0.02), (d.hei - 0.75) / 2 + 0.45, d.len / 2 - 1.3);
     this.bus.userData.ext.add(door);
     this.door = door; this.doorBase = door.position.clone(); this.doorSide = side;
@@ -189,8 +196,28 @@ export class Game {
       this.sun.shadow.bias = -0.0008;
     }
     scn.add(this.sun, this.sun.target);
-    this.night = night;
+    this.night = night; this.dark = night || dusk;
+    this.makeEnv(sky, fogC, night, dusk, weather);
     if (this.world.lampsMat) this.world.lampsMat.color.set(night || dusk ? 0xfff0b0 : 0x999988);
+  }
+
+  // sky environment for reflections on paint, glass and chrome
+  makeEnv(sky, fogC, night, dusk, weather) {
+    const es = new THREE.Scene();
+    const sunDir = (dusk ? new THREE.Vector3(-120, 40, 60) : new THREE.Vector3(60, 110, 40)).normalize();
+    const mat = new THREE.ShaderMaterial({
+      side: THREE.BackSide, depthWrite: false,
+      uniforms: { top: { value: sky.clone().multiplyScalar(night ? 0.5 : 1.1) }, hor: { value: fogC.clone().multiplyScalar(night ? 0.6 : 1.25) }, gnd: { value: new THREE.Color(night ? 0x050505 : 0x6b665e) }, sd: { value: sunDir }, sc: { value: new THREE.Color(dusk ? 0xffa060 : 0xfff2dd).multiplyScalar(night ? 0 : weather === 'clear' ? 30 : 4) } },
+      vertexShader: 'varying vec3 vD; void main(){ vD = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
+      fragmentShader: 'uniform vec3 top, hor, gnd, sd, sc; varying vec3 vD; void main(){ vec3 d = normalize(vD); float y = d.y; vec3 c = y > 0.0 ? mix(hor, top, pow(clamp(y*1.4,0.0,1.0),0.6)) : mix(hor*0.7, gnd, clamp(-y*6.0,0.0,1.0)); c += sc * pow(max(dot(d, sd), 0.0), 900.0) + sc * 0.02 * pow(max(dot(d, sd), 0.0), 8.0); gl_FragColor = vec4(c, 1.0); }',
+    });
+    es.add(new THREE.Mesh(new THREE.SphereGeometry(10, 32, 16), mat));
+    const pm = new THREE.PMREMGenerator(this.renderer);
+    if (this.envRT) this.envRT.dispose();
+    this.envRT = pm.fromScene(es, 0.02);
+    pm.dispose(); mat.dispose();
+    this.scene.environment = this.envRT.texture;
+    this.scene.environmentIntensity = night ? 0.35 : dusk ? 0.8 : 1;
   }
 
   makeParticles(weather) {
@@ -544,6 +571,7 @@ export class Game {
     ud.tailMat.color.set(inp.brake > 0.05 ? 0xff2020 : b.lights ? 0x991010 : 0x550000);
     ud.headMat.color.set(b.lights ? 0xffffff : 0xb8b8a8);
     this.headlight.intensity = b.lights ? (this.night ? 60 : 15) : 0;
+    if (ud.glows) { const on = b.lights && this.dark; ud.glows.forEach((s) => (s.visible = on)); }
     // doors
     b.doorT = clamp(b.doorT + (b.doors ? dt : -dt) * 2.5, 0, 1);
     this.door.position.copy(this.doorBase); this.door.position.x += this.doorSide * b.doorT * 0.12; this.door.position.z -= b.doorT * 0.95;

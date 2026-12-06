@@ -1,81 +1,11 @@
 // Procedural low-poly models: buses (exterior + driver cockpit + saloon), traffic, animals, people.
 import * as THREE from 'three';
-import { canvasTex, shade } from './util.js';
+import { buildBusExterior, addShadow, addGlows } from './vehicles.js';
+export { buildVehicle, axles } from './vehicles.js';
 
 const lam = (c, o = {}) => new THREE.MeshLambertMaterial({ color: c, ...o });
 const box = (w, h, d, m) => new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m);
 const CLEAR = 0.38; // ground clearance of the body
-
-// ---------------- livery textures ----------------
-function drawSide(def, liv, frontOnLeft, door) {
-  const L = def.len;
-  return canvasTex(1024, 256, (g, w, h) => {
-    const X = (z) => (frontOnLeft ? (L / 2 - z) / L : (z + L / 2) / L) * w; // z in bus coords (+front)
-    g.fillStyle = liv.body; g.fillRect(0, 0, w, h);
-    g.fillStyle = liv.roof; g.fillRect(0, 0, w, h * 0.07);
-    const bands = def.decks === 2 ? [[0.1, 0.36], [0.52, 0.78]] : [[0.11, 0.52]];
-    for (const [a, b] of bands) {
-      const grd = g.createLinearGradient(0, a * h, 0, b * h);
-      grd.addColorStop(0, '#2b3d4f'); grd.addColorStop(1, '#0f1820');
-      g.fillStyle = grd; g.fillRect(4, a * h, w - 8, (b - a) * h);
-      g.fillStyle = liv.body;
-      const n = Math.round(L / 1.25);
-      for (let i = 0; i <= n; i++) g.fillRect(i * (w / n) - 4, a * h, 8, (b - a) * h);
-      g.fillStyle = 'rgba(255,255,255,0.12)'; g.fillRect(4, a * h + 3, w - 8, (b - a) * h * 0.18);
-    }
-    const sy = def.decks === 2 ? 0.43 : 0.6;
-    g.fillStyle = liv.stripe; g.fillRect(0, sy * h, w, h * 0.07);
-    g.fillRect(0, (sy + 0.1) * h, w, h * 0.025);
-    g.fillStyle = liv.stripe;
-    g.font = 'bold ' + Math.round(h * 0.13) + 'px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
-    g.fillText(liv.company.toUpperCase(), w * 0.5, h * (def.decks === 2 ? 0.88 : 0.8));
-    if (door) {
-      const dz = [L / 2 - 1.3, -L / 2 + 2.6];
-      for (const z of (def.len > 9 ? dz : [dz[0]])) {
-        const x = X(z), dw = w * (1.05 / L);
-        g.fillStyle = '#1a2530'; g.fillRect(x - dw / 2, h * 0.12, dw, h * 0.86);
-        g.strokeStyle = '#999'; g.lineWidth = 3; g.strokeRect(x - dw / 2, h * 0.12, dw, h * 0.86);
-        g.beginPath(); g.moveTo(x, h * 0.12); g.lineTo(x, h); g.stroke();
-      }
-    }
-    // wheel arches
-    g.fillStyle = '#111';
-    for (const z of axles(def)) { g.beginPath(); g.arc(X(z), h, h * 0.2, Math.PI, 0); g.fill(); }
-  });
-}
-export function axles(def) {
-  const L = def.len;
-  if (def.id === 'luxury') return [L / 2 - 2.6, -L / 2 + 3.4, -L / 2 + 2.1];
-  return [L / 2 - (def.len < 9 ? 1.4 : 2.4), -L / 2 + (def.len < 9 ? 1.8 : 3.0)];
-}
-function drawFront(def, liv, dest) {
-  return canvasTex(256, 256, (g, w, h) => {
-    g.fillStyle = liv.body; g.fillRect(0, 0, w, h);
-    g.fillStyle = '#111'; g.fillRect(w * 0.1, h * 0.03, w * 0.8, h * 0.09);
-    g.fillStyle = '#ff9a1a'; g.font = 'bold ' + Math.round(h * 0.07) + 'px monospace'; g.textAlign = 'center'; g.textBaseline = 'middle';
-    g.fillText(dest.toUpperCase().slice(0, 16), w / 2, h * 0.077);
-    const top = def.decks === 2 ? 0.14 : 0.14, bot = def.decks === 2 ? 0.62 : 0.56;
-    if (def.decks === 2) { g.fillStyle = '#16212b'; g.fillRect(w * 0.06, h * 0.14, w * 0.88, h * 0.2); }
-    const grd = g.createLinearGradient(0, h * 0.36, 0, h * bot);
-    grd.addColorStop(0, '#30465a'); grd.addColorStop(1, '#0d151c');
-    g.fillStyle = grd; g.fillRect(w * 0.05, h * (def.decks === 2 ? 0.38 : top), w * 0.9, h * (bot - (def.decks === 2 ? 0.38 : top)));
-    g.fillStyle = liv.stripe; g.fillRect(0, h * 0.7, w, h * 0.05);
-    g.fillStyle = '#333'; g.fillRect(w * 0.28, h * 0.78, w * 0.44, h * 0.12);
-    g.fillStyle = '#ffd'; g.fillRect(w * 0.36, h * 0.92, w * 0.28, h * 0.06);
-    g.fillStyle = '#000'; g.font = 'bold ' + Math.round(h * 0.045) + 'px monospace'; g.fillText('SB 01 2026', w / 2, h * 0.95);
-  });
-}
-function drawRear(def, liv) {
-  return canvasTex(256, 256, (g, w, h) => {
-    g.fillStyle = liv.body; g.fillRect(0, 0, w, h);
-    g.fillStyle = '#16212b'; g.fillRect(w * 0.12, h * 0.12, w * 0.76, h * 0.3);
-    g.fillStyle = liv.stripe; g.fillRect(0, h * 0.55, w, h * 0.06);
-    g.font = 'bold ' + Math.round(h * 0.08) + 'px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
-    g.fillText(liv.company.toUpperCase().slice(0, 14), w / 2, h * 0.68);
-    g.fillStyle = '#ffd'; g.fillRect(w * 0.36, h * 0.84, w * 0.28, h * 0.07);
-    g.fillStyle = '#000'; g.font = 'bold ' + Math.round(h * 0.045) + 'px monospace'; g.fillText('SB 01 2026', w / 2, h * 0.875);
-  });
-}
 
 export function dashTexture() {
   const c = document.createElement('canvas'); c.width = 512; c.height = 160;
@@ -111,40 +41,12 @@ export function buildBus(def, liv, opts) {
   const ext = new THREE.Group(), int = new THREE.Group();
   root.add(ext, int);
   const L = def.len, W = def.wid, Hh = def.hei, bh = Hh - CLEAR;
-  const sideL = drawSide(def, liv, true, lht), sideR = drawSide(def, liv, false, !lht);
-  const mats = [lam(0xffffff, { map: sideL }), lam(0xffffff, { map: sideR }), lam(liv.roof), lam(0x222222), lam(0xffffff, { map: drawFront(def, liv, dest) }), lam(0xffffff, { map: drawRear(def, liv) })];
-  const body = new THREE.Mesh(new THREE.BoxGeometry(W, bh, L), mats);
-  body.position.y = CLEAR + bh / 2; body.castShadow = true; ext.add(body);
-  // roof AC pod for coaches
-  if (def.id === 'luxury' || def.id === 'express' || def.id === 'sleeper') {
-    const pod = box(W * 0.7, 0.22, L * 0.35, lam(shade(liv.roof, 0.85))); pod.position.set(0, Hh + 0.11, -L * 0.05); ext.add(pod);
-  }
-  // wheels
-  const wheelGeo = new THREE.CylinderGeometry(0.52, 0.52, 0.34, 16); wheelGeo.rotateZ(Math.PI / 2);
-  const wheelMat = lam(0x1a1a1a), hubMat = lam(0xb0b0b0);
-  const hubGeo = new THREE.CylinderGeometry(0.26, 0.26, 0.36, 10); hubGeo.rotateZ(Math.PI / 2);
-  root.userData.wheels = []; root.userData.frontWheels = [];
-  axles(def).forEach((z, ai) => {
-    for (const s of [1, -1]) {
-      const wg = new THREE.Group(); const wm = new THREE.Mesh(wheelGeo, wheelMat); wg.add(wm, new THREE.Mesh(hubGeo, hubMat));
-      wg.position.set(s * (W / 2 - 0.2), 0.52, z); ext.add(wg);
-      root.userData.wheels.push(wg); if (ai === 0) root.userData.frontWheels.push(wg);
-    }
-  });
-  // lights
-  const hlMat = new THREE.MeshBasicMaterial({ color: 0xfff6d0 }), tlMat = new THREE.MeshBasicMaterial({ color: 0x990000 });
-  const indMatF = [new THREE.MeshBasicMaterial({ color: 0x664400 }), new THREE.MeshBasicMaterial({ color: 0x664400 })];
-  for (const s of [1, -1]) {
-    const hl = box(0.4, 0.2, 0.05, hlMat); hl.position.set(s * (W / 2 - 0.35), 0.95, L / 2 + 0.01); ext.add(hl);
-    const tl = box(0.25, 0.45, 0.05, tlMat); tl.position.set(s * (W / 2 - 0.2), 1.1, -L / 2 - 0.01); ext.add(tl);
-    const mi = s > 0 ? indMatF[0] : indMatF[1];
-    const fi = box(0.2, 0.12, 0.05, mi); fi.position.set(s * (W / 2 - 0.12), 1.2, L / 2 + 0.02); ext.add(fi);
-    const ri = box(0.2, 0.15, 0.05, mi); ri.position.set(s * (W / 2 - 0.2), 1.45, -L / 2 - 0.02); ext.add(ri);
-    // mirror arms
-    const arm = box(0.45, 0.05, 0.05, lam(0x222222)); arm.position.set(s * (W / 2 + 0.2), Hh - 0.6, L / 2 - 0.1); ext.add(arm);
-    const mir = box(0.08, 0.45, 0.25, lam(0x222222)); mir.position.set(s * (W / 2 + 0.42), Hh - 0.85, L / 2 - 0.1); ext.add(mir);
-  }
-  root.userData.tailMat = tlMat; root.userData.headMat = hlMat; root.userData.indMat = indMatF; // [left(+x), right(-x)]
+  const X = buildBusExterior(def, liv, { lht, dest, hiTex: true });
+  ext.add(X.group);
+  addShadow(ext, L, W);
+  root.userData.wheels = X.wheels; root.userData.frontWheels = X.frontWheels;
+  root.userData.tailMat = X.lamps.tail; root.userData.headMat = X.lamps.head; root.userData.indMat = [X.lamps.indL, X.lamps.indR]; // [left(+x), right(-x)]
+  root.userData.glows = addGlows(ext, X.heads, X.tails, false);
 
   // ---------- interior ----------
   const floorY = 0.95, winBot = CLEAR + bh * (def.decks === 2 ? 0.64 : 0.48), winTop = CLEAR + bh * 0.89;
@@ -221,83 +123,8 @@ export function buildBus(def, liv, opts) {
   root.userData.ext = ext; root.userData.int = int;
   root.userData.eye = new THREE.Vector3(drvX, 2.28, front - 1.6);
   root.userData.paxEye = new THREE.Vector3((lht ? 1 : -1) * (W / 2 - 0.4), 2.05, -L * 0.15);
-  root.userData.mirrorPos = [new THREE.Vector3(W / 2 + 0.45, Hh - 0.85, L / 2 - 0.1), new THREE.Vector3(-W / 2 - 0.45, Hh - 0.85, L / 2 - 0.1)];
+  root.userData.mirrorPos = X.mirrorPos;
   return root;
-}
-
-// ---------------- traffic ----------------
-const truckArtTex = () => canvasTex(256, 256, (g, w, h) => {
-  const cols = ['#e74c3c', '#f1c40f', '#27ae60', '#2980b9', '#e67e22', '#8e44ad'];
-  g.fillStyle = '#f39c12'; g.fillRect(0, 0, w, h);
-  for (let i = 0; i < 12; i++) { g.fillStyle = cols[i % cols.length]; g.beginPath(); g.moveTo(i * 22, 0); g.lineTo(i * 22 + 11, 24); g.lineTo(i * 22 + 22, 0); g.fill(); }
-  g.fillStyle = '#c0392b'; g.fillRect(0, h * 0.3, w, h * 0.4);
-  g.fillStyle = '#fff'; g.font = 'bold 34px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
-  g.fillText('HORN', w / 2, h * 0.38); g.fillText('OK PLEASE', w / 2, h * 0.52); g.font = 'bold 20px sans-serif'; g.fillText('USE DIPPER AT NIGHT', w / 2, h * 0.64);
-  g.fillStyle = '#2c3e50'; g.fillRect(0, h * 0.8, w, h * 0.2);
-  g.fillStyle = '#f1c40f'; g.font = 'bold 22px sans-serif'; g.fillText('KEEP DISTANCE', w / 2, h * 0.9);
-});
-let _truckArt = null;
-const CAR_COLS = [0xffffff, 0xc0c0c0, 0x202020, 0xb03030, 0x2050a0, 0x406040, 0xd0b060, 0x804020];
-
-export function buildVehicle(type, R, india) {
-  const g = new THREE.Group();
-  const col = CAR_COLS[Math.floor(R() * CAR_COLS.length)];
-  const glass = lam(0x22313d), dark = lam(0x151515);
-  const head = new THREE.MeshBasicMaterial({ color: 0xfff3c0 }), tail = new THREE.MeshBasicMaterial({ color: 0xaa1010 });
-  let L = 4.2, W = 1.8;
-  const wheel = (x, z, r = 0.32) => { const w = new THREE.Mesh(new THREE.CylinderGeometry(r, r, 0.22, 10), dark); w.rotation.z = Math.PI / 2; w.position.set(x, r, z); g.add(w); };
-  const lights = (wd, y, l) => { for (const s of [1, -1]) { const a = box(0.25, 0.12, 0.04, head); a.position.set(s * (wd / 2 - 0.25), y, l / 2); g.add(a); const b = box(0.25, 0.12, 0.04, tail); b.position.set(s * (wd / 2 - 0.25), y, -l / 2); g.add(b); } };
-  if (type === 'car') {
-    const b = box(1.8, 0.65, 4.2, lam(col)); b.position.y = 0.6; g.add(b);
-    const c = box(1.6, 0.55, 2.2, glass); c.position.set(0, 1.18, -0.2); g.add(c);
-    const r = box(1.62, 0.06, 2.0, lam(col)); r.position.set(0, 1.47, -0.2); g.add(r);
-    for (const s of [1, -1]) { wheel(s * 0.85, 1.3); wheel(s * 0.85, -1.3); }
-    lights(1.8, 0.7, 4.2);
-  } else if (type === 'suv') {
-    L = 4.6; W = 1.9;
-    const b = box(1.9, 0.9, 4.6, lam(col)); b.position.y = 0.8; g.add(b);
-    const c = box(1.8, 0.65, 3.0, glass); c.position.set(0, 1.55, -0.3); g.add(c);
-    for (const s of [1, -1]) { wheel(s * 0.9, 1.4, 0.38); wheel(s * 0.9, -1.4, 0.38); }
-    lights(1.9, 0.9, 4.6);
-  } else if (type === 'truck') {
-    L = 8.5; W = 2.45;
-    const cabCol = [0xd35400, 0x2471a3, 0xf4d03f, 0x27ae60, 0xc0392b][Math.floor(R() * 5)];
-    const cab = box(2.4, 2.2, 2.0, lam(cabCol)); cab.position.set(0, 1.6, 3.2); g.add(cab);
-    const ws = box(2.2, 0.8, 0.05, glass); ws.position.set(0, 2.1, 4.21); g.add(ws);
-    if (!_truckArt) _truckArt = truckArtTex();
-    const cargoMats = india ? [lam(0xe67e22), lam(0xe67e22), lam(0xd35400), lam(0x333333), lam(0xe67e22), lam(0xffffff, { map: _truckArt })] : lam(0xdddddd);
-    const cargo = new THREE.Mesh(new THREE.BoxGeometry(2.45, 2.7, 6.0), cargoMats); cargo.position.set(0, 1.95, -1.1); g.add(cargo);
-    for (const s of [1, -1]) { wheel(s * 1.1, 3.2, 0.5); wheel(s * 1.1, -2.2, 0.5); wheel(s * 1.1, -3.3, 0.5); }
-    lights(2.4, 0.9, 8.5);
-  } else if (type === 'auto') {
-    L = 2.7; W = 1.35;
-    const green = R() < 0.5;
-    const b = box(1.3, 0.6, 2.6, lam(green ? 0x1e8449 : 0x111111)); b.position.y = 0.55; g.add(b);
-    const top = box(1.35, 0.08, 2.2, lam(green ? 0xf4d03f : 0xf4d03f)); top.position.set(0, 1.75, -0.15); g.add(top);
-    const cab = box(1.3, 0.9, 1.6, lam(0x111111, { transparent: true, opacity: 0.25 })); cab.position.set(0, 1.28, -0.4); g.add(cab);
-    const ws = box(1.0, 0.6, 0.05, glass); ws.position.set(0, 1.35, 0.75); g.add(ws);
-    const nose = box(0.6, 0.5, 0.4, lam(green ? 0x1e8449 : 0xf4d03f)); nose.position.set(0, 0.6, 1.4); g.add(nose);
-    wheel(0, 1.2, 0.24); wheel(0.6, -0.8, 0.24); wheel(-0.6, -0.8, 0.24);
-    const hl = box(0.2, 0.15, 0.04, head); hl.position.set(0, 0.85, 1.62); g.add(hl);
-  } else if (type === 'bike') {
-    L = 1.9; W = 0.7;
-    const b = box(0.35, 0.45, 1.6, lam(col)); b.position.y = 0.6; g.add(b);
-    wheel(0, 0.7, 0.3); wheel(0, -0.7, 0.3);
-    const rider = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.24, 0.75, 8), lam([0x2e86c1, 0xc0392b, 0x7d3c98, 0x229954][Math.floor(R() * 4)])); rider.position.set(0, 1.25, -0.1); g.add(rider);
-    const helm = new THREE.Mesh(new THREE.SphereGeometry(0.17, 8, 6), lam(0x111111)); helm.position.set(0, 1.75, -0.05); g.add(helm);
-    const hl = box(0.15, 0.15, 0.04, head); hl.position.set(0, 0.95, 0.82); g.add(hl);
-  } else if (type === 'bus') {
-    L = 11; W = 2.5;
-    const bc = [0xc0392b, 0x1f618d, 0x117a65, 0xf0f0f0][Math.floor(R() * 4)];
-    const b = box(2.5, 2.8, 11, lam(bc)); b.position.y = 1.8; g.add(b);
-    for (const s of [1, -1]) { const w = box(0.02, 0.9, 9.5, glass); w.position.set(s * 1.26, 2.4, 0); g.add(w); }
-    const ws = box(2.3, 1.1, 0.03, glass); ws.position.set(0, 2.4, 5.51); g.add(ws);
-    for (const s of [1, -1]) { wheel(s * 1.1, 3.2, 0.5); wheel(s * 1.1, -3.0, 0.5); }
-    lights(2.5, 0.9, 11);
-  }
-  g.traverse((o) => { if (o.isMesh) o.castShadow = false; });
-  g.userData.L = L; g.userData.W = W;
-  return g;
 }
 
 export function buildAnimal(kind, R) {
