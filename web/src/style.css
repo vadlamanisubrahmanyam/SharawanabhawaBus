@@ -131,6 +131,7 @@ em.bad,.bad{color:#ff8a80}em.ok,.ok{color:#b9f6ca}
 .door.pulse{animation:pulse .6s infinite alternate;background:rgba(0,150,255,.8)}
 #hb{position:absolute;right:178px;bottom:120px}
 .horn{position:absolute;right:178px;bottom:60px}
+.cc{position:absolute;right:236px;bottom:60px;font-size:18px}
 .right-ctl .brake{grid-column:2;grid-row:2;width:74px;height:90px}
 .right-ctl .gas{grid-column:3;grid-row:2;width:64px;height:140px;background:linear-gradient(180deg,#3c3c3c,#1d1d1d);background-image:repeating-linear-gradient(0deg,rgba(255,255,255,.07) 0 6px,transparent 6px 14px)}
 .ticket{position:absolute;left:50%;top:36%;transform:translateX(-50%);background:#fffde7;color:#333;padding:8px 14px;border-radius:8px;font-weight:700;opacity:0;pointer-events:none;border:2px dashed #f9a825}
@@ -156,9 +157,28 @@ em.bad,.bad{color:#ff8a80}em.ok,.ok{color:#b9f6ca}
 @media (max-height:430px){
  .ib{width:40px;height:40px;font-size:17px}
  .side{grid-template-columns:40px 40px 40px;top:54px}
- .door{right:160px;bottom:150px}#hb{right:160px;bottom:100px}.horn{right:160px;bottom:50px}
+ .door{right:160px;bottom:150px}#hb{right:160px;bottom:100px}.horn{right:160px;bottom:50px}.cc{right:214px;bottom:50px}
  .right-ctl .gas{height:110px}.right-ctl .brake{height:76px}
  #mapbox{width:120px;height:120px}.mapbtns button{width:28px;height:23px;font-size:12px}.bars2{top:132px;width:120px}
  .pill{font-size:12px;padding:4px 8px}.top{right:135px}
  .title h1{font-size:24px;letter-spacing:2px}.title .logo{font-size:44px}
 }
+
+/* extra controls */
+.joy{width:170px;height:170px;border-radius:50%;background:radial-gradient(circle,#3a3a3a 0,#1b1b1b 70%);border:2px solid #555;position:relative;touch-action:none}
+.joy .knob,.sld .knob{position:absolute;left:50%;top:50%;width:64px;height:64px;border-radius:50%;transform:translate(-50%,-50%);background:radial-gradient(circle at 35% 35%,#ffb74d,#e65100);box-shadow:0 3px 8px rgba(0,0,0,.6);pointer-events:none}
+.joy small,.sld small{position:absolute;bottom:-20px;left:0;right:0;text-align:center;opacity:.7;font-size:11px}
+.sld{width:250px;height:72px;border-radius:36px;background:linear-gradient(180deg,#333,#1b1b1b);border:2px solid #555;position:relative;touch-action:none}
+.mousehint{background:rgba(0,0,0,.55);padding:8px 12px;border-radius:10px;font-size:12px;max-width:260px}
+.tiltind button{position:absolute;right:-44px;top:2px;width:36px;height:36px;border-radius:50%;border:0;background:#333;color:#fff;font-size:18px}
+.hud .ib.cc.on{background:#1b5e20;box-shadow:0 0 0 2px #69f0ae inset}
+.hud.padmode .left-ctl,.hud.padmode .pedal{display:none}
+.pads{display:flex;flex-direction:column;gap:10px;margin:10px 0}
+.pad{background:rgba(255,255,255,.06);border-radius:10px;padding:10px}
+.pad .axes{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.pad .axes span{font-size:11px;display:flex;align-items:center;gap:4px}
+.pad .axes i{display:inline-block;width:70px;height:8px;border-radius:4px;background:linear-gradient(90deg,#ff9f1c var(--v),#333 var(--v))}
+.pad .btns{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px}
+.pad .btns em{font-style:normal;font-size:11px;min-width:20px;text-align:center;padding:2px 4px;border-radius:4px;background:#333}
+.pad .btns em.on{background:#ff9f1c;color:#000}
+.padlearn h4{margin:14px 0 4px}

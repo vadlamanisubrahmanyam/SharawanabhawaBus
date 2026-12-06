@@ -16,28 +16,35 @@ const PROFILE = {
   snow:       { seg: [30, 80], turn: [40, 100], rad: [35, 70], straight: 0.15, maxDev: 55, hairpin: 0.25 },
 };
 
-function elevation(type, s) {
+function elevation(type, s, per = 36000) {
+  // mountains: long bounded climbs/descents (max grade ~6%) instead of an endless ramp
+  const mtn = (g) => { const A = g * per / Math.PI; return A * (0.5 - 0.5 * Math.cos((2 * Math.PI * s) / per)); };
   switch (type) {
     case 'expressway': return 8 * Math.sin(s / 700) + 4 * Math.sin(s / 260 + 1);
     case 'highway': return 6 * Math.sin(s / 500) + 3 * Math.sin(s / 180 + 2);
     case 'city': return 2 * Math.sin(s / 400);
     case 'village': return 3 * Math.sin(s / 300) + 1.2 * Math.sin(s / 90);
     case 'desert': return 5 * Math.sin(s / 800) + 2 * Math.sin(s / 230);
-    case 'ghat': return s * 0.055 + 4 * Math.sin(s / 200);
+    case 'ghat': return mtn(0.06) + 4 * Math.sin(s / 200);
     case 'coastal': return 7 + 3 * Math.sin(s / 350);
-    case 'snow': return s * 0.05 + 5 * Math.sin(s / 250);
+    case 'snow': return mtn(0.055) + 5 * Math.sin(s / 250);
   }
   return 0;
 }
 
+export const CHUNK = 128; // samples per streamed chunk (512 m)
+
 export class Road {
-  constructor(type, typeDef, seed, side) {
+  constructor(type, typeDef, seed, side, length) {
     this.type = type; this.def = typeDef; this.side = side; // side: 'left' | 'right' traffic
     this.fwdSign = side === 'left' ? -1 : 1; // lateral sign of forward-direction lanes
     this.lanes = typeDef.lanes;
     this.median = typeDef.median;
     this.H = this.lanes * LANE_W + this.median / 2 + typeDef.shoulder; // half width
-    this.len = typeDef.len;
+    this.len = length || typeDef.len;
+    this.gaps = []; // {s0, s1, side}: openings in rails / kerbs / verges (bus stands, plazas)
+    this.flats = [];
+    this.tiles = new Map();
     const R = rng(seed);
     this.R = R;
     this.build(R);
@@ -48,6 +55,7 @@ export class Road {
     return sgn * (this.median / 2 + LANE_W * (k + 0.5));
   }
   curbLat() { return this.fwdSign * (this.H + 1.6); }
+  get total() { return (this.N - 1) * DS; }
 
   build(R) {
     const N = Math.ceil(this.len / DS) + 1;
@@ -85,12 +93,15 @@ export class Road {
       heading += sgn * turn;
       i += Math.round((P.seg[0] * 0.5 + R() * P.seg[0]) / DS);
     }
+    // keep the first and last 300 m straight-ish so the bus stands sit on calm road
+    const calm = Math.round(300 / DS);
+    for (let j = 0; j < N; j++) if (j < calm || j > N - 1 - calm) curv[j] = 0;
     // smooth curvature (transition spirals)
     const sm = new Float32Array(N), W = this.type === 'city' ? 2 : 4;
     for (let j = 0; j < N; j++) { let a = 0, c = 0; for (let k = -W; k <= W; k++) { const q = j + k; if (q >= 0 && q < N) { a += curv[q]; c++; } } sm[j] = a / c; }
-    // ---- integrate ----
-    this.x = new Float32Array(N); this.z = new Float32Array(N); this.y = new Float32Array(N);
-    this.h = new Float32Array(N); this.k = sm;
+    // ---- integrate (float64: real routes run to hundreds of km) ----
+    this.x = new Float64Array(N); this.z = new Float64Array(N); this.y = new Float64Array(N);
+    this.h = new Float64Array(N); this.k = sm;
     let x = 0, z = 0, th = 0;
     for (let j = 0; j < N; j++) {
       this.x[j] = x; this.z[j] = z; this.h[j] = th;
@@ -99,22 +110,33 @@ export class Road {
     }
     // elevation with smoothing
     const raw = new Float32Array(N);
-    for (let j = 0; j < N; j++) raw[j] = elevation(this.type, j * DS);
+    const per = clamp(this.len * 1.2, 8000, 36000);
+    for (let j = 0; j < N; j++) raw[j] = elevation(this.type, j * DS, per);
     for (let j = 0; j < N; j++) { let a = 0, c = 0; for (let k = -6; k <= 6; k++) { const q = j + k; if (q >= 0 && q < N) { a += raw[q]; c++; } } this.y[j] = a / c; }
-    // spatial hash
-    this.cell = 24;
-    this.hash = new Map();
+    // centre the route on the origin (halves the coordinate range -> better float precision)
+    let minX = 1e18, maxX = -1e18, minZ = 1e18, maxZ = -1e18;
+    for (let j = 0; j < N; j++) { minX = Math.min(minX, this.x[j]); maxX = Math.max(maxX, this.x[j]); minZ = Math.min(minZ, this.z[j]); maxZ = Math.max(maxZ, this.z[j]); }
+    const ox = Math.round((minX + maxX) / 2), oz = Math.round((minZ + maxZ) / 2);
+    for (let j = 0; j < N; j++) { this.x[j] -= ox; this.z[j] -= oz; }
+    // spatial hashes: fine (every sample) and coarse (for points far from the road)
+    this.cell = 24; this.hash = new Map();
+    this.cellC = 256; this.hashC = new Map();
     for (let j = 0; j < N; j++) {
       const key = this.key(Math.floor(this.x[j] / this.cell), Math.floor(this.z[j] / this.cell));
       let arr = this.hash.get(key); if (!arr) this.hash.set(key, arr = []); arr.push(j);
+      if (j % 4 === 0) { const kc = this.key(Math.floor(this.x[j] / this.cellC), Math.floor(this.z[j] / this.cellC)); let a2 = this.hashC.get(kc); if (!a2) this.hashC.set(kc, a2 = []); a2.push(j); }
     }
-    let minX = 1e9, maxX = -1e9, minZ = 1e9, maxZ = -1e9, minY = 1e9, maxY = -1e9;
-    for (let j = 0; j < N; j++) {
-      minX = Math.min(minX, this.x[j]); maxX = Math.max(maxX, this.x[j]);
-      minZ = Math.min(minZ, this.z[j]); maxZ = Math.max(maxZ, this.z[j]);
-      minY = Math.min(minY, this.y[j]); maxY = Math.max(maxY, this.y[j]);
+    let minY = 1e9, maxY = -1e9;
+    for (let j = 0; j < N; j++) { minY = Math.min(minY, this.y[j]); maxY = Math.max(maxY, this.y[j]); }
+    this.bounds = { minX: minX - ox, maxX: maxX - ox, minZ: minZ - oz, maxZ: maxZ - oz, minY, maxY };
+    // chunk bounding boxes (streaming)
+    this.nChunks = Math.ceil((N - 1) / CHUNK);
+    this.chunkBox = [];
+    for (let c = 0; c < this.nChunks; c++) {
+      let a = 1e18, b = -1e18, e = 1e18, f = -1e18;
+      for (let j = c * CHUNK; j <= Math.min(N - 1, (c + 1) * CHUNK); j++) { a = Math.min(a, this.x[j]); b = Math.max(b, this.x[j]); e = Math.min(e, this.z[j]); f = Math.max(f, this.z[j]); }
+      this.chunkBox.push({ minX: a, maxX: b, minZ: e, maxZ: f });
     }
-    this.bounds = { minX, maxX, minZ, maxZ, minY, maxY };
   }
 
   key(cx, cz) { return cx * 73856093 ^ cz * 19349663; }
@@ -131,7 +153,27 @@ export class Road {
       }
       if (best >= 0 && Math.sqrt(bd) < (r - 0.5) * this.cell) break;
     }
-    if (best < 0) { for (let j = 0; j < this.N; j += 10) { const dx = this.x[j] - px, dz = this.z[j] - pz, d = dx * dx + dz * dz; if (d < bd) { bd = d; best = j; } } }
+    if (best < 0) {
+      const ccx = Math.floor(px / this.cellC), ccz = Math.floor(pz / this.cellC);
+      for (let r = 0; r < 6 && best < 0; r++) {
+        for (let a = -r; a <= r; a++) for (let b = -r; b <= r; b++) {
+          if (Math.max(Math.abs(a), Math.abs(b)) !== r) continue;
+          const arr = this.hashC.get(this.key(ccx + a, ccz + b)); if (!arr) continue;
+          for (const j of arr) { const dx = this.x[j] - px, dz = this.z[j] - pz, d = dx * dx + dz * dz; if (d < bd) { bd = d; best = j; } }
+        }
+        if (best >= 0) { // one more ring could still hold something closer
+          for (let a = -r - 1; a <= r + 1; a++) for (let b = -r - 1; b <= r + 1; b++) {
+            if (Math.max(Math.abs(a), Math.abs(b)) !== r + 1) continue;
+            const arr = this.hashC.get(this.key(ccx + a, ccz + b)); if (!arr) continue;
+            for (const j of arr) { const dx = this.x[j] - px, dz = this.z[j] - pz, d = dx * dx + dz * dz; if (d < bd) { bd = d; best = j; } }
+          }
+        }
+      }
+      if (best >= 0) {
+        for (let j = Math.max(0, best - 4); j <= Math.min(this.N - 1, best + 4); j++) { const dx = this.x[j] - px, dz = this.z[j] - pz, d = dx * dx + dz * dz; if (d < bd) { bd = d; best = j; } }
+      }
+    }
+    if (best < 0) { for (let j = 0; j < this.N; j += 50) { const dx = this.x[j] - px, dz = this.z[j] - pz, d = dx * dx + dz * dz; if (d < bd) { bd = d; best = j; } } }
     return { i: best, d2: bd };
   }
 
@@ -184,7 +226,7 @@ export class Road {
       case 'village': return base - 0.6 + t * (n * 7 - 1.5);
       case 'desert': { const dune = (Math.sin(x / 41 + n * 4) * 0.5 + 0.5) * (Math.cos(z / 57 + n * 3) * 0.5 + 0.5); return base - 0.6 + t * (dune * 14 + n * 10 - 3); }
       case 'mountain': case 'snow': {
-        if (lat > 0) return base - 0.6 + t * ((d - H) * 0.8 + n * 34);
+        if (lat > 0) return base - 0.6 + t * (Math.min((d - H) * 0.8, 420) + n * 34);
         return base - 0.6 - t * Math.min((d - H) * 0.65, 140) + t * n * 12;
       }
       case 'coastal': {
@@ -194,137 +236,174 @@ export class Road {
     }
     return base;
   }
-
-  buildTerrain(quality) {
-    const b = this.bounds, M = 380;
-    const x0 = b.minX - M, z0 = b.minZ - M, x1 = b.maxX + M, z1 = b.maxZ + M;
-    const maxCells = quality === 'low' ? 170 : quality === 'high' ? 300 : 230;
-    const cs = Math.max(5, Math.max(x1 - x0, z1 - z0) / maxCells);
-    const nx = Math.ceil((x1 - x0) / cs) + 1, nz = Math.ceil((z1 - z0) / cs) + 1;
-    this.tg = { x0, z0, cs, nx, nz, h: new Float32Array(nx * nz) };
-    const pos = new Float32Array(nx * nz * 3), col = new Float32Array(nx * nz * 3);
-    const C = biomeColors(this.def.biome);
-    const tmp = {};
-    for (let iz = 0; iz < nz; iz++) for (let ix = 0; ix < nx; ix++) {
-      const x = x0 + ix * cs, z = z0 + iz * cs;
-      const nr = this.nearest(x, z);
-      this.project(x, z, nr.i, tmp);
-      const d = Math.abs(tmp.lat) > Math.sqrt(nr.d2) ? Math.abs(tmp.lat) : Math.sqrt(nr.d2);
-      let hgt = this.biomeHeight(tmp.y, d, tmp.lat, x, z);
-      // level ground under the bus terminals
-      if (this.flats) for (const f of this.flats) {
-        const ds = Math.abs(tmp.s - f.s), li = tmp.lat * f.side;
-        if (ds < f.half + 30 && li > 0 && li < this.H + f.depth + 30) {
-          const w = smooth(f.half + 30, f.half + 4, ds) * smooth(this.H + f.depth + 30, this.H + f.depth + 4, li);
-          hgt = hgt + (tmp.y - 0.15 - hgt) * w;
-        }
+  // analytic ground height (used for tiles, and anywhere a tile isn't loaded)
+  sampleGround(x, z, out) {
+    const nr = this.nearest(x, z), tmp = this._tmp || (this._tmp = {});
+    this.project(x, z, nr.i, tmp);
+    const d = Math.abs(tmp.lat) > Math.sqrt(nr.d2) ? Math.abs(tmp.lat) : Math.sqrt(nr.d2);
+    let hgt = this.biomeHeight(tmp.y, d, tmp.lat, x, z);
+    for (const f of this.flats) {
+      const ds = Math.abs(tmp.s - f.s), li = tmp.lat * f.side;
+      if (ds < f.half + 30 && li > 0 && li < this.H + f.depth + 30) {
+        const w = smooth(f.half + 30, f.half + 4, ds) * smooth(this.H + f.depth + 30, this.H + f.depth + 4, li);
+        hgt = hgt + (tmp.y - 0.15 - hgt) * w;
       }
-      const k = iz * nx + ix;
-      this.tg.h[k] = hgt;
-      pos[k * 3] = x; pos[k * 3 + 1] = hgt; pos[k * 3 + 2] = z;
-      const c = C(hgt, tmp.y, d, this.H, x, z, tmp.lat);
-      col[k * 3] = c[0]; col[k * 3 + 1] = c[1]; col[k * 3 + 2] = c[2];
     }
-    this.tg.col = col;
-    const idx = [];
-    for (let iz = 0; iz < nz - 1; iz++) for (let ix = 0; ix < nx - 1; ix++) {
-      const a = iz * nx + ix, b2 = a + 1, c = a + nx, d = c + 1;
-      idx.push(a, c, b2, b2, c, d);
+    if (out) { out.base = tmp.y; out.d = d; out.lat = tmp.lat; }
+    return hgt;
+  }
+
+  tileSize() { return 400; }
+  tileCell(q) { return q === 'low' ? 13.33 : q === 'high' ? 6.67 : 8.89; }
+  // one terrain tile (square, world-aligned); heights for an extra border ring give seamless normals
+  buildTile(tx, tz, quality) { const it = this.tileJob(tx, tz, quality); let r; do r = it.next(); while (!r.done); return r.value; }
+  // generator: yields after every few rows so tiles can be built across frames without hitches
+  *tileJob(tx, tz, quality) {
+    const T = this.tileSize(), cs = this.tileCell(quality), n = Math.round(T / cs) + 1, x0 = tx * T, z0 = tz * T;
+    const nb = n + 2, hb = new Float32Array(nb * nb), info = {};
+    const col = new Float32Array(n * n * 3), C = this.colorFn || (this.colorFn = biomeColors(this.def.biome));
+    for (let iz = 0; iz < nb; iz++) { if (iz % 4 === 3) yield null; for (let ix = 0; ix < nb; ix++) {
+      const x = x0 + (ix - 1) * cs, z = z0 + (iz - 1) * cs;
+      const hgt = this.sampleGround(x, z, info);
+      hb[iz * nb + ix] = hgt;
+      if (ix >= 1 && iz >= 1 && ix <= n && iz <= n) {
+        const c = C(hgt, info.base, info.d, this.H, x, z, info.lat), k = ((iz - 1) * n + (ix - 1)) * 3;
+        col[k] = c[0]; col[k + 1] = c[1]; col[k + 2] = c[2];
+      }
+    } }
+    const pos = new Float32Array(n * n * 3), nor = new Float32Array(n * n * 3), h = new Float32Array(n * n);
+    for (let iz = 0; iz < n; iz++) for (let ix = 0; ix < n; ix++) {
+      const k = iz * n + ix, bi = (iz + 1) * nb + ix + 1, y = hb[bi];
+      h[k] = y; pos[k * 3] = ix * cs; pos[k * 3 + 1] = y; pos[k * 3 + 2] = iz * cs;
+      const nx = hb[bi - 1] - hb[bi + 1], nz = hb[bi - nb] - hb[bi + nb], ny = 2 * cs, l = Math.hypot(nx, ny, nz);
+      nor[k * 3] = nx / l; nor[k * 3 + 1] = ny / l; nor[k * 3 + 2] = nz / l;
+    }
+    const idx = new (n * n > 65000 ? Uint32Array : Uint16Array)((n - 1) * (n - 1) * 6); let q = 0;
+    for (let iz = 0; iz < n - 1; iz++) for (let ix = 0; ix < n - 1; ix++) {
+      const a = iz * n + ix, b2 = a + 1, c = a + n, d = c + 1;
+      idx[q++] = a; idx[q++] = c; idx[q++] = b2; idx[q++] = b2; idx[q++] = c; idx[q++] = d;
     }
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
     g.setAttribute('color', new THREE.BufferAttribute(col, 3));
-    g.setIndex(idx);
-    g.computeVertexNormals();
-    const m = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ vertexColors: true }));
-    m.receiveShadow = true;
-    return m;
+    g.setIndex(new THREE.BufferAttribute(idx, 1));
+    g.computeBoundingSphere();
+    const m = new THREE.Mesh(g, this.terrainMat || (this.terrainMat = new THREE.MeshLambertMaterial({ vertexColors: true })));
+    m.position.set(x0, 0, z0); m.receiveShadow = true;
+    const tile = { mesh: m, h, col, n, cs, x0, z0, tx, tz };
+    this.tiles.set(this.key(tx, tz), tile);
+    return tile;
   }
+  dropTile(t) { this.tiles.delete(this.key(t.tx, t.tz)); t.mesh.geometry.dispose(); }
 
   terrainH(x, z) {
-    const g = this.tg; if (!g) return 0;
-    const fx = clamp((x - g.x0) / g.cs, 0, g.nx - 1.001), fz = clamp((z - g.z0) / g.cs, 0, g.nz - 1.001);
-    const ix = Math.floor(fx), iz = Math.floor(fz), tx = fx - ix, tz = fz - iz;
-    const h = g.h, n = g.nx;
+    const T = this.tileSize(), tx = Math.floor(x / T), tz = Math.floor(z / T);
+    const g = this.tiles.get(this.key(tx, tz));
+    if (!g) return this.sampleGround(x, z);
+    const fx = clamp((x - g.x0) / g.cs, 0, g.n - 1.001), fz = clamp((z - g.z0) / g.cs, 0, g.n - 1.001);
+    const ix = Math.floor(fx), iz = Math.floor(fz), u = fx - ix, v = fz - iz;
+    const h = g.h, n = g.n;
     const a = h[iz * n + ix], b = h[iz * n + ix + 1], c = h[(iz + 1) * n + ix], d = h[(iz + 1) * n + ix + 1];
-    return (a * (1 - tx) + b * tx) * (1 - tz) + (c * (1 - tx) + d * tx) * tz;
+    return (a * (1 - u) + b * u) * (1 - v) + (c * (1 - u) + d * u) * v;
   }
 
-  // ribbon between lateral offsets la..lb with heights (relative) ya..yb
-  ribbon(la, lb, ya, yb, step = 1, uvScale = 0, color = null) {
-    const n = Math.ceil(this.N / step);
-    const pos = new Float32Array(n * 2 * 3), uv = new Float32Array(n * 2 * 2);
-    const col = color ? new Float32Array(n * 2 * 3) : null;
-    let v = 0;
-    for (let k = 0; k < n; k++) {
-      const i = Math.min(this.N - 1, k * step);
-      const rx = -Math.cos(this.h[i]), rz = Math.sin(this.h[i]);
-      const X = this.x[i], Z = this.z[i], Y = this.y[i];
-      pos.set([X + rx * la, Y + ya, Z + rz * la, X + rx * lb, Y + yb, Z + rz * lb], k * 6);
-      const vv = uvScale ? (i * DS) / uvScale : 0;
-      uv.set([0, vv, 1, vv], k * 4);
-      if (col) col.set([color[0], color[1], color[2], color[0] * 0.85, color[1] * 0.85, color[2] * 0.85], k * 6);
-      v++;
+  inGap(s, sg) { for (const g of this.gaps) if (g.side === sg && s > g.s0 && s < g.s1) return true; return false; }
+
+  // ribbon between lateral offsets la..lb with heights (relative) ya..yb, samples i0..i1.
+  // gapSide: skip samples inside a gap on that side (splits into runs)
+  ribbon(la, lb, ya, yb, step = 1, uvScale = 0, color = null, i0 = 0, i1 = this.N - 1, gapSide = 0) {
+    const runs = []; let cur = [];
+    for (let i = i0; i <= i1; i += step) {
+      if (gapSide && this.inGap(i * DS, gapSide)) { if (cur.length > 1) runs.push(cur); cur = []; continue; }
+      cur.push(i);
     }
-    const idx = [];
-    for (let k = 0; k < n - 1; k++) { const a = k * 2; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-    if (col) g.setAttribute('color', new THREE.BufferAttribute(col, 3));
-    g.setIndex(idx); g.computeVertexNormals();
-    return g;
+    if (cur.length && cur[cur.length - 1] !== i1 && !(gapSide && this.inGap(i1 * DS, gapSide))) cur.push(i1);
+    if (cur.length > 1) runs.push(cur);
+    const vOff = uvScale ? Math.floor((i0 * DS) / uvScale) : 0;
+    const geos = runs.map((list) => {
+      const n = list.length;
+      const pos = new Float32Array(n * 2 * 3), uv = new Float32Array(n * 2 * 2);
+      const col = color ? new Float32Array(n * 2 * 3) : null;
+      list.forEach((i, k) => {
+        const rx = -Math.cos(this.h[i]), rz = Math.sin(this.h[i]);
+        const X = this.x[i], Z = this.z[i], Y = this.y[i];
+        pos.set([X + rx * la, Y + ya, Z + rz * la, X + rx * lb, Y + yb, Z + rz * lb], k * 6);
+        const vv = uvScale ? (i * DS) / uvScale - vOff : 0;
+        uv.set([0, vv, 1, vv], k * 4);
+        if (col) col.set([color[0], color[1], color[2], color[0] * 0.85, color[1] * 0.85, color[2] * 0.85], k * 6);
+      });
+      const idx = [];
+      for (let k = 0; k < n - 1; k++) { const a = k * 2; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+      if (col) g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+      g.setIndex(idx); g.computeVertexNormals();
+      return g;
+    });
+    if (gapSide || geos.length !== 1) return geos;
+    return geos[0];
   }
 
-  buildMeshes(scene, quality) {
-    const H = this.H;
+  materials(quality) {
+    if (this.mats) return this.mats;
     const tex = roadTexture(this);
     tex.anisotropy = quality === 'low' ? 2 : 8;
-    const roadMat = new THREE.MeshLambertMaterial({ map: tex });
-    // road ribbon: ensure winding faces up -> lateral from +H to -H
-    const rg = this.ribbon(-H, H, 0.06, 0.06, 1, 16);
-    const road = new THREE.Mesh(rg, roadMat); road.receiveShadow = true; scene.add(road);
-    // verges
+    return (this.mats = {
+      road: new THREE.MeshLambertMaterial({ map: tex }),
+      verge: new THREE.MeshLambertMaterial({ vertexColors: true }),
+      rail: new THREE.MeshLambertMaterial({ color: 0xc8ccd0, side: THREE.DoubleSide }),
+      walk: new THREE.MeshLambertMaterial({ color: 0x9a9a92 }),
+      kerb: new THREE.MeshLambertMaterial({ color: 0xdddd55, side: THREE.DoubleSide }),
+      med: new THREE.MeshLambertMaterial({ color: 0xb8b8b0, side: THREE.DoubleSide }),
+      medTop: new THREE.MeshLambertMaterial({ color: 0x4f7a2f }),
+    });
+  }
+
+  // road surface + verges + barriers for one chunk, in a group (rebased to a local origin by the streamer)
+  buildChunk(c, quality) {
+    const M = this.materials(quality), H = this.H, grp = new THREE.Group();
+    const i0 = c * CHUNK, i1 = Math.min(this.N - 1, (c + 1) * CHUNK);
+    const add = (geo, mat, shadow) => { for (const g of [].concat(geo)) { const m = new THREE.Mesh(g, mat); if (shadow) m.receiveShadow = true; grp.add(m); } };
+    add(this.ribbon(-H, H, 0.06, 0.06, 1, 16, null, i0, i1), M.road, true);
     const vc = vergeColor(this.def.biome);
-    const vm = new THREE.MeshLambertMaterial({ vertexColors: true });
-    scene.add(new THREE.Mesh(this.ribbon(H, H + 5, 0.05, -0.9, 1, 0, vc), vm));
-    scene.add(new THREE.Mesh(this.ribbon(-H - 5, -H, -0.9, 0.05, 1, 0, vc), vm));
+    add(this.ribbon(H, H + 5, 0.05, -0.9, 1, 0, vc, i0, i1, 1), M.verge);
+    add(this.ribbon(-H - 5, -H, -0.9, 0.05, 1, 0, vc, i0, i1, -1), M.verge);
     const rails = this.def.rails;
-    const railMat = new THREE.MeshLambertMaterial({ color: 0xc8ccd0, side: THREE.DoubleSide });
-    const addRail = (lat) => {
-      const g = this.ribbon(lat, lat, 0.45, 0.85, 1, 0);
-      scene.add(new THREE.Mesh(g, railMat));
-    };
-    if (rails === 'both') { addRail(H + 0.4); addRail(-H - 0.4); }
-    if (rails === 'drop') addRail(-H - 0.4);
-    if (rails === 'sea') addRail(-H - 0.6);
+    const rail = (lat) => add(this.ribbon(lat, lat, 0.45, 0.85, 1, 0, null, i0, i1, Math.sign(lat)), M.rail);
+    if (rails === 'both') { rail(H + 0.4); rail(-H - 0.4); }
+    if (rails === 'drop') rail(-H - 0.4);
+    if (rails === 'sea') rail(-H - 0.6);
     if (rails === 'kerb') {
-      const sw = new THREE.MeshLambertMaterial({ color: 0x9a9a92 });
-      scene.add(new THREE.Mesh(this.ribbon(H + 0.1, H + 3.2, 0.25, 0.25, 1, 0), sw));
-      scene.add(new THREE.Mesh(this.ribbon(-H - 3.2, -H - 0.1, 0.25, 0.25, 1, 0), sw));
-      const kerb = new THREE.MeshLambertMaterial({ color: 0xdddd55, side: THREE.DoubleSide });
-      scene.add(new THREE.Mesh(this.ribbon(H + 0.1, H + 0.1, 0.0, 0.25, 1, 0), kerb));
-      scene.add(new THREE.Mesh(this.ribbon(-H - 0.1, -H - 0.1, 0.0, 0.25, 1, 0), kerb));
+      add(this.ribbon(H + 0.1, H + 3.2, 0.25, 0.25, 1, 0, null, i0, i1, 1), M.walk);
+      add(this.ribbon(-H - 3.2, -H - 0.1, 0.25, 0.25, 1, 0, null, i0, i1, -1), M.walk);
+      add(this.ribbon(H + 0.1, H + 0.1, 0.0, 0.25, 1, 0, null, i0, i1, 1), M.kerb);
+      add(this.ribbon(-H - 0.1, -H - 0.1, 0.0, 0.25, 1, 0, null, i0, i1, -1), M.kerb);
     }
     if (this.median > 1) {
-      const med = new THREE.MeshLambertMaterial({ color: 0xb8b8b0, side: THREE.DoubleSide });
       const w = this.median / 2 - 0.4;
-      scene.add(new THREE.Mesh(this.ribbon(w, w, 0.06, 0.9, 1, 0), med));
-      scene.add(new THREE.Mesh(this.ribbon(-w, -w, 0.06, 0.9, 1, 0), med));
-      scene.add(new THREE.Mesh(this.ribbon(-w, w, 0.9, 0.9, 1, 0), new THREE.MeshLambertMaterial({ color: 0x4f7a2f })));
+      add(this.ribbon(w, w, 0.06, 0.9, 1, 0, null, i0, i1), M.med);
+      add(this.ribbon(-w, -w, 0.06, 0.9, 1, 0, null, i0, i1), M.med);
+      add(this.ribbon(-w, w, 0.9, 0.9, 1, 0, null, i0, i1), M.medTop);
     }
-    const terrain = this.buildTerrain(quality);
-    scene.add(terrain);
-    // far ground plane
-    const b = this.bounds, C = biomeColors(this.def.biome)(this.bounds.minY - 20, this.bounds.minY, 999, H, 0, 0, 1);
+    return grp;
+  }
+
+  // far ground plane (+ sea) that follow the bus
+  buildStatic(scene) {
+    const H = this.H, C = biomeColors(this.def.biome)(this.bounds.minY - 20, this.bounds.minY, 999, H, 0, 0, 1);
     const far = new THREE.Mesh(new THREE.PlaneGeometry(9000, 9000), new THREE.MeshLambertMaterial({ color: new THREE.Color(C[0], C[1], C[2]) }));
-    far.rotation.x = -Math.PI / 2; far.position.set((b.minX + b.maxX) / 2, b.minY - 30, (b.minZ + b.maxZ) / 2);
-    scene.add(far);
+    far.rotation.x = -Math.PI / 2; scene.add(far); this.far = far;
     if (this.def.biome === 'coastal') {
       const sea = new THREE.Mesh(new THREE.PlaneGeometry(9000, 9000), new THREE.MeshPhongMaterial({ color: 0x1f6f9f, shininess: 90, specular: 0x88aacc, transparent: true, opacity: 0.92 }));
-      sea.rotation.x = -Math.PI / 2; sea.position.set((b.minX + b.maxX) / 2, 0.5, (b.minZ + b.maxZ) / 2);
+      sea.rotation.x = -Math.PI / 2; sea.position.y = 0.5;
       scene.add(sea); this.sea = sea;
     }
+  }
+  follow(x, z, y) {
+    if (this.far) this.far.position.set(x, (this.def.biome === 'coastal' ? -2 : y - 160), z);
+    if (this.sea) { this.sea.position.x = x; this.sea.position.z = z; }
   }
 }
 

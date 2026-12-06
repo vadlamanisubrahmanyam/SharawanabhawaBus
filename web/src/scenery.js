@@ -1,8 +1,9 @@
 // Roadside world: trees, buildings, stops, tolls, fuel stations, signs, cameras, speed breakers.
 import * as THREE from 'three';
-import { rng, canvasTex } from './util.js';
-import { DS } from './road.js';
+import { rng, canvasTex, clamp } from './util.js';
+import { DS, CHUNK } from './road.js';
 import { buildTerminus, inTerminus } from './terminus.js';
+import { buildPlaza, plazaName, PLZ } from './plaza.js';
 
 const lam = (c, o = {}) => new THREE.MeshLambertMaterial({ color: c, ...o });
 const box = (w, h, d, m) => new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m);
@@ -20,6 +21,7 @@ class Batch {
       if (a[7] !== undefined && a[7] !== null) im.setColorAt(i, new THREE.Color(a[7]));
     });
     im.castShadow = !!shadow; im.receiveShadow = false;
+    im.computeBoundingSphere();
     scene.add(im);
   }
 }
@@ -46,227 +48,287 @@ function buildingTex() {
   });
 }
 
+// ctx: { quality, country, route, seed, india, night, stopS: [s per stop], fuelS: [s], restS: [s] }
+// Landmarks (stops, bus stands, fuel, tolls) are built once; roadside dressing is built per streamed chunk via out.dress(c, group).
 export function buildScenery(scene, road, ctx) {
   const { quality, country, route, seed, india } = ctx;
-  const R = rng(seed * 7 + 3);
-  const H = road.H, biome = road.def.biome, total = (road.N - 1) * DS;
+  const R0 = rng(seed * 7 + 3);
+  const H = road.H, biome = road.def.biome, total = road.total;
   const dens = quality === 'low' ? 0.45 : quality === 'high' ? 1.25 : 0.8;
   const tmp = {};
   const free = (x, z, clear) => Math.sqrt(road.nearest(x, z).d2) > H + clear;
   const ground = (x, z) => road.terrainH(x, z);
+  const shared = new Set();
+  const sh = (m) => { shared.add(m); return m; };
+  const sg = (g) => { g.userData.shared = true; return g; };
 
-  // instanced batches
-  const trunk = new Batch(new THREE.CylinderGeometry(0.18, 0.28, 1, 6).translate(0, 0.5, 0), lam(0x5d4037), 3000);
-  const crown = new Batch(new THREE.IcosahedronGeometry(1, 0), lam(0xffffff), 3000);
-  const pine = new Batch(new THREE.ConeGeometry(1, 1, 7).translate(0, 0.5, 0), lam(0xffffff), 3000);
-  const palmLeaf = new Batch(new THREE.ConeGeometry(1, 0.35, 7).translate(0, 0.175, 0), lam(0x2e7d32), 1500);
-  const rock = new Batch(new THREE.DodecahedronGeometry(1, 0), lam(0xffffff), 1500);
-  const cactus = new Batch(new THREE.CylinderGeometry(0.25, 0.3, 1, 7).translate(0, 0.5, 0), lam(0x3f7d3a), 1500);
-  const bTex = buildingTex();
-  const bldg = new Batch(new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0), lam(0xffffff, { map: bTex }), 1500);
-  const hut = new Batch(new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0), lam(0xffffff), 600);
-  const roof = new Batch(new THREE.ConeGeometry(0.8, 0.6, 4).rotateY(Math.PI / 4).translate(0, 0.3, 0), lam(0xffffff), 600);
-  const pole = new Batch(new THREE.CylinderGeometry(0.08, 0.1, 1, 5).translate(0, 0.5, 0), lam(0x777777), 1500);
-  const lamp = new Batch(new THREE.BoxGeometry(0.5, 0.15, 0.25), new THREE.MeshBasicMaterial({ color: 0xffeeaa }), 800);
-  const lampArm = new Batch(new THREE.BoxGeometry(1, 0.08, 0.08), lam(0x777777), 800);
-  const haystack = new Batch(new THREE.ConeGeometry(1.4, 2.2, 8).translate(0, 1.1, 0), lam(0xc9a64a), 300);
+  // shared instancing geometry + materials (one set for the whole route)
+  const GM = {
+    trunk: [sg(new THREE.CylinderGeometry(0.18, 0.28, 1, 6).translate(0, 0.5, 0)), sh(lam(0x5d4037))],
+    crown: [sg(new THREE.IcosahedronGeometry(1, 0)), sh(lam(0xffffff))],
+    pine: [sg(new THREE.ConeGeometry(1, 1, 7).translate(0, 0.5, 0)), sh(lam(0xffffff))],
+    palmLeaf: [sg(new THREE.ConeGeometry(1, 0.35, 7).translate(0, 0.175, 0)), sh(lam(0x2e7d32))],
+    rock: [sg(new THREE.DodecahedronGeometry(1, 0)), sh(lam(0xffffff))],
+    cactus: [sg(new THREE.CylinderGeometry(0.25, 0.3, 1, 7).translate(0, 0.5, 0)), sh(lam(0x3f7d3a))],
+    bldg: [sg(new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0)), sh(lam(0xffffff, { map: buildingTex() }))],
+    hut: [sg(new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0)), sh(lam(0xffffff))],
+    roof: [sg(new THREE.ConeGeometry(0.8, 0.6, 4).rotateY(Math.PI / 4).translate(0, 0.3, 0)), sh(lam(0xffffff))],
+    pole: [sg(new THREE.CylinderGeometry(0.08, 0.1, 1, 5).translate(0, 0.5, 0)), sh(lam(0x777777))],
+    lamp: [sg(new THREE.BoxGeometry(0.5, 0.15, 0.25)), sh(new THREE.MeshBasicMaterial({ color: 0xffeeaa }))],
+    lampArm: [sg(new THREE.BoxGeometry(1, 0.08, 0.08)), sh(lam(0x777777))],
+    haystack: [sg(new THREE.ConeGeometry(1.4, 2.2, 8).translate(0, 1.1, 0)), sh(lam(0xc9a64a))],
+  };
+  const lampMat = GM.lamp[1];
 
-  const place = (fn, step, minOff, maxOff, both = true) => {
-    for (let s = 30; s < total - 10; s += step * (0.6 + R() * 0.8) / dens) {
-      const sides = both ? [1, -1] : [R() < 0.5 ? 1 : -1];
-      for (const sd of sides) {
-        const lat = sd * (H + minOff + R() * (maxOff - minOff));
-        if (inTerminus(road, s, lat, 10)) continue;
-        road.pointAt(s, lat, tmp);
-        if (!free(tmp.x, tmp.z, minOff * 0.8)) continue;
-        if (biome === 'coastal' && sd < 0 && minOff > 6) continue; // sea side
-        const y = ground(tmp.x, tmp.z);
-        if (biome === 'coastal' && y < 1.2) continue;
-        fn(tmp.x, y, tmp.z, tmp.h, sd, s);
-      }
-    }
-  };
-  // footprints for the map: trees [x,z,r,kind], buildings [x,z,w,d,rot,color]
-  const feat = { trees: [], bldg: [] };
-  const tree = (x, y, z, big = 1, col) => {
-    const h = (2.5 + R() * 3) * big;
-    trunk.add(x, y, z, 0, 1, h, 1);
-    const r = (1.6 + R() * 1.6) * big;
-    crown.add(x, y + h + r * 0.6, z, R() * 3, r, r * 0.85, r, col || new THREE.Color().setHSL(0.25 + R() * 0.08, 0.45 + R() * 0.2, 0.22 + R() * 0.12));
-    feat.trees.push([x, z, r, 0]);
-  };
-  const pineTree = (x, y, z, snowy) => {
-    const h = 6 + R() * 9; trunk.add(x, y, z, 0, 0.8, 1.5, 0.8); feat.trees.push([x, z, h * 0.28, snowy ? 2 : 1]);
-    pine.add(x, y + 1, z, 0, h * 0.28, h, h * 0.28, snowy ? new THREE.Color().setHSL(0.35, 0.15, 0.55 + R() * 0.2) : new THREE.Color().setHSL(0.33, 0.45, 0.16 + R() * 0.08));
-  };
-  const palm = (x, y, z) => {
-    const h = 6 + R() * 5, lean = (R() - 0.5) * 0.3;
-    trunk.add(x, y, z, 0, 0.7, h, 0.7);
-    palmLeaf.add(x, y + h, z, R() * 3, 3 + R(), 1, 3 + R());
-    feat.trees.push([x, z, 3, 0]);
-  };
-  const building = (x, y, z, rot, sd, tall) => {
-    const w = 7 + R() * 10, d = 7 + R() * 8, h = tall ? 8 + R() * R() * 45 : 4 + R() * 9;
-    const cols = india ? ['#f5cba7', '#f9e79f', '#aed6f1', '#d7bde2', '#f5b7b1', '#a9dfbf', '#fdfefe', '#e5e8e8'] : ['#d5d8dc', '#f2f3f4', '#cacfd2', '#d6c7b0', '#e8dccb'];
-    const c = cols[Math.floor(R() * cols.length)];
-    bldg.add(x, y - 0.5, z, rot, w, h, d, c); feat.bldg.push([x, z, w, d, rot, c]);
-  };
-  const hutAt = (x, y, z, rot) => {
-    const w = 3 + R() * 2.5;
-    const cols = ['#e8d5b0', '#d9b38c', '#f0e0c0', '#b0c4de', '#f4d03f'];
-    hut.add(x, y - 0.2, z, rot, w, 2.4, w * 0.8, cols[Math.floor(R() * cols.length)]);
-    const rc = R() < 0.5 ? '#8d6e63' : '#b71c1c';
-    roof.add(x, y + 2.2, z, rot, w * 0.95, 2.2, w * 0.8, rc); feat.bldg.push([x, z, w, w * 0.8, rot, rc]);
-  };
-
-  // ---- biome dressing ----
-  if (biome === 'plains') {
-    place((x, y, z) => tree(x, y, z, 1.1), 22, 6, 60);
-    place((x, y, z) => tree(x, y, z, 1.3), 45, 60, 200);
-    place((x, y, z, h) => hutAt(x, y, z, -h + Math.PI / 2), 180, 12, 50, false);
-    if (india) place((x, y, z) => haystack.add(x, y, z, 0, 1, 1, 1), 200, 18, 70, false);
-  } else if (biome === 'city') {
-    place((x, y, z, h) => building(x, y, z, -h, 0, true), 14, 9, 13);
-    place((x, y, z, h) => building(x, y, z, -h, 0, true), 20, 24, 40);
-    place((x, y, z) => tree(x, y, z, 0.6), 40, 2.0, 2.6);
-  } else if (biome === 'village') {
-    place((x, y, z, h) => hutAt(x, y, z, -h), 55, 7, 30);
-    place((x, y, z) => tree(x, y, z, 1.2), 16, 5, 70);
-    place((x, y, z) => palm(x, y, z), 60, 6, 40);
-    place((x, y, z) => haystack.add(x, y, z, 0, 0.8 + R() * 0.6, 0.8 + R() * 0.6, 0.8 + R() * 0.6), 70, 8, 45);
-  } else if (biome === 'desert') {
-    place((x, y, z) => { if (R() < 0.5) cactus.add(x, y, z, 0, 1, 1.5 + R() * 3, 1); else tree(x, y, z, 0.6, new THREE.Color(0x7d8f3a)); }, 40, 5, 90);
-    place((x, y, z) => rock.add(x, y + 0.3, z, R() * 3, 0.6 + R() * 2, 0.4 + R(), 0.6 + R() * 2, '#a1887f'), 60, 6, 120);
-  } else if (biome === 'mountain') {
-    place((x, y, z, h, sd) => { if (sd > 0 || R() < 0.6) (R() < 0.5 ? pineTree(x, y, z, false) : tree(x, y, z, 1.2)); }, 9, 4, 80);
-    place((x, y, z) => rock.add(x, y + 0.5, z, R() * 3, 1 + R() * 3, 1 + R() * 2, 1 + R() * 3, '#7f7f7f'), 30, 3, 25);
-  } else if (biome === 'snow') {
-    place((x, y, z) => pineTree(x, y, z, true), 12, 5, 90);
-    place((x, y, z) => rock.add(x, y + 0.5, z, R() * 3, 1 + R() * 3, 1 + R() * 2, 1 + R() * 3, '#5d6d7e'), 35, 3, 40);
-  } else if (biome === 'coastal') {
-    place((x, y, z, h, sd) => { if (sd > 0) palm(x, y, z); }, 9, 5, 70);
-    place((x, y, z, h, sd) => { if (sd > 0) hutAt(x, y, z, -h); }, 120, 10, 40);
-    // boats
-    for (let s = 200; s < total; s += 400) {
-      road.pointAt(s, -H - 70 - R() * 80, tmp);
-      if (ground(tmp.x, tmp.z) > 0.2) continue;
-      const b = box(2, 0.8, 7, lam([0x2e86c1, 0xe74c3c, 0xf4d03f][Math.floor(R() * 3)])); b.position.set(tmp.x, 0.6, tmp.z); b.rotation.y = R() * 3; scene.add(b);
-    }
-  }
-  // utility poles / street lights
-  const lightsOn = biome === 'city' || road.type === 'expressway';
-  for (let s = 20; s < total; s += lightsOn ? 38 : 55) {
-    const sd = lightsOn ? ((s / 38) % 2 < 1 ? 1 : -1) : road.fwdSign;
-    const lat = sd * (H + (lightsOn ? 1.2 : 3.5));
-    if (inTerminus(road, s, lat)) continue;
-    road.pointAt(s, lat, tmp);
-    const y = lightsOn ? tmp.y : ground(tmp.x, tmp.z);
-    const ph = lightsOn ? 9 : 7.5;
-    pole.add(tmp.x, y, tmp.z, 0, 1, ph, 1);
-    if (lightsOn) {
-      const rx = -Math.cos(tmp.h), rz = Math.sin(tmp.h);
-      lampArm.add(tmp.x - rx * sd * 1.2, y + ph, tmp.z - rz * sd * 1.2, -tmp.h + Math.PI / 2, 2.4, 1, 1);
-      lamp.add(tmp.x - rx * sd * 2.3, y + ph - 0.1, tmp.z - rz * sd * 2.3, -tmp.h);
-    }
-  }
-  for (const b of [trunk, crown, pine, palmLeaf, rock, cactus, bldg, hut, roof, pole, lamp, lampArm, haystack]) b.build(scene, quality === 'high');
-
-  // ---- gameplay landmarks ----
-  const out = { stops: [], tolls: [], fuels: [], cameras: [], breakers: [], potholes: [], signs: [], lampsMat: lamp.mat, feat };
+  // ---- gameplay landmarks (built once) ----
+  const out = { termini: [], stops: [], tolls: [], fuels: [], plazas: [], cameras: [], breakers: [], potholes: [], signs: [], lampsMat: lampMat, feat: { trees: [], bldg: [] } };
   const nStops = route.stops.length;
-  const first = 70, last = total - 70;
+  const stopS = ctx.stopS || route.stops.map((_, k) => 70 + (total - 140) * (k / (nStops - 1)));
   route.stops.forEach((name, k) => {
-    const s = first + (last - first) * (k / (nStops - 1));
+    const s = stopS[k];
     const term = k === 0 || k === nStops - 1;
-    if (term) buildTerminus(scene, road, s, name, { india, quality, night: ctx.night, lampMat: lamp.mat, seed: seed + k * 31, origin: k === 0, dest: route.to, from: route.from });
-    const st = buildStop(scene, road, s, name, k === nStops - 1, k === 0);
+    if (term) {
+      const T = buildTerminus(scene, road, s, name, { india, quality, night: ctx.night, lampMat, seed: seed + k * 31, origin: k === 0, dest: route.to, from: route.from });
+      out.termini.push(T);
+      out.stops.push({ s: T.bayS, name, group: T.stopGroup, pos: T.pos, bayLat: T.bayLat, term: T });
+      return;
+    }
+    const st = buildStop(scene, road, s, name, false, false);
     out.stops.push({ s, name, ...st });
   });
-  // fuel station near middle
-  const fs = (out.stops[Math.floor(nStops / 2)].s + out.stops[Math.floor(nStops / 2) - 1].s) / 2;
-  out.fuels.push({ s: fs, ...buildFuel(scene, road, fs, india) });
-  // toll plaza
-  if (road.type === 'expressway' || road.type === 'highway') {
-    const ts = (out.stops[1].s + out.stops[2].s) / 2;
-    out.tolls.push(buildToll(scene, road, ts));
-  }
-  // speed cameras
-  for (let s = 600; s < total - 200; s += 1300 + R() * 600) {
-    if (out.stops.some((st) => Math.abs(st.s - s) < 120) || out.tolls.some((t) => Math.abs(t.s - s) < 150) || Math.abs(fs - s) < 120) continue;
-    out.cameras.push({ s, ...buildCamera(scene, road, s) });
-  }
-  // speed breakers (village / city) and potholes
-  if (biome === 'village' || biome === 'city') {
-    for (let s = 250; s < total - 100; s += 280 + R() * 300) {
-      if (out.stops.some((st) => Math.abs(st.s - s) < 50)) continue;
-      out.breakers.push({ s }); buildBreaker(scene, road, s);
+  const fuelS = ctx.fuelS || [(out.stops[Math.floor(nStops / 2)].s + out.stops[Math.floor(nStops / 2) - 1].s) / 2];
+  for (const fs of fuelS) out.fuels.push({ s: fs, ...buildFuel(scene, road, fs, india) });
+  // highway food plazas (mandatory meal + fuel halt on long routes), with advance boards
+  const plazaS = ctx.plazaS || [];
+  plazaS.forEach((ps, k) => {
+    const name = plazaName(india, seed * 0.37 + k * 5);
+    const P = buildPlaza(scene, road, ps, { india, quality, night: ctx.night, lampMat, seed: seed + 500 + k * 17, name });
+    P.mandatory = !!ctx.plazaMandatory;
+    out.plazas.push(P);
+    for (const [dist, lab] of [[2000, '2 km'], [1000, '1 km'], [300, '300 m']]) {
+      const s = ps - PLZ.half - dist;
+      if (s > 150 && !out.stops.some((st) => Math.abs(st.s - s) < 60)) addSign(scene, road, s, signTex(['🍽 ⛽  ' + name, lab + (india ? ' · BUS HALT 20 MIN' : ' · COACH STOP')], '#e65100', '#fff', 512, 160), 3.2);
     }
+  });
+  // toll plazas: one every ~60 km on highways (at least one)
+  if (road.type === 'expressway' || road.type === 'highway') {
+    const n = Math.max(1, Math.round(total / 60000));
+    for (let k = 0; k < n; k++) {
+      let ts = total * ((k + 0.5) / n);
+      if (n === 1) ts = (out.stops[1].s + out.stops[2].s) / 2;
+      if (out.stops.some((st) => Math.abs(st.s - ts) < 400) || fuelS.some((f) => Math.abs(f - ts) < 400) || plazaS.some((f) => Math.abs(f - ts) < 600)) ts += 900;
+      out.tolls.push(buildToll(scene, road, ts));
+    }
+  }
+  const busy = (s, r) => out.stops.some((st) => Math.abs(st.s - s) < r) || out.tolls.some((t) => Math.abs(t.s - s) < r + 30) || fuelS.some((f) => Math.abs(f - s) < r) || plazaS.some((f) => Math.abs(f - s) < r + 80);
+  // cameras / breakers / potholes: data now, visuals with their chunk
+  const camStep = clamp(total / 6, 1300, 9000);
+  for (let s = 600; s < total - 200; s += camStep * (0.8 + R0() * 0.5)) if (!busy(s, 150)) out.cameras.push({ s, fined: false });
+  const townAt = (s) => out.stops.some((st, k) => Math.abs(st.s - s) < (k === 0 || k === nStops - 1 ? 900 : 500));
+  if (biome === 'village' || biome === 'city') {
+    for (let s = 250; s < total - 100; s += 280 + R0() * 300) {
+      if (busy(s, 50)) continue;
+      if (biome !== 'city' && total > 20000 && !townAt(s) && R0() < 0.75) continue; // long rural routes: breakers mostly in villages
+      out.breakers.push({ s });
+    }
+  } else if (india && total > 20000) {
+    for (const st of out.stops.slice(1, -1)) for (const d of [-380, 340]) out.breakers.push({ s: st.s + d });
   }
   if (road.def.surface === 'dirt' || road.type === 'highway' || road.type === 'snow') {
-    const pm = new THREE.MeshLambertMaterial({ color: road.def.surface === 'dirt' ? 0x3e2b1a : 0x232323 });
-    const geo = new THREE.CircleGeometry(1, 10).rotateX(-Math.PI / 2);
-    const cnt = road.def.surface === 'dirt' ? 60 : 22;
+    const cnt = Math.round((road.def.surface === 'dirt' ? 18 : 6) * total / 1000);
     for (let k = 0; k < cnt; k++) {
-      const s = 120 + R() * (total - 200), lat = (R() - 0.5) * 2 * (H - 1.5);
+      const s = 120 + R0() * (total - 200), lat = (R0() - 0.5) * 2 * (H - 1.5);
       if (out.stops.some((st) => Math.abs(st.s - s) < 30)) continue;
-      road.pointAt(s, lat, tmp);
-      const r = 0.5 + R() * 0.7;
-      const m = new THREE.Mesh(geo, pm); m.scale.set(r, 1, r * 1.3); m.position.set(tmp.x, tmp.y + 0.075, tmp.z); m.rotation.y = R() * 3; scene.add(m);
-      out.potholes.push({ s, lat, r });
+      out.potholes.push({ s, lat, r: 0.5 + R0() * 0.7, rot: R0() * 3 });
     }
+    out.potholes.sort((a, b) => a.s - b.s);
   }
-  // milestones, limit signs, curve warnings, billboards
-  const destName = route.to;
-  for (let s = 150; s < total; s += 500) {
-    if (inTerminus(road, s, road.fwdSign * (H + 1.8))) continue;
-    road.pointAt(s, road.fwdSign * (H + 1.8), tmp);
-    const left = Math.max(0, Math.round((total - s) / 100) / 10);
-    const ms = new THREE.Group();
-    const top = india ? (road.type === 'expressway' || road.type === 'highway' ? '#f9d71c' : '#2e7d32') : '#ffffff';
-    const tex = canvasTex(128, 192, (g) => {
-      g.fillStyle = '#fafafa'; g.fillRect(0, 0, 128, 192); g.fillStyle = top; g.fillRect(0, 0, 128, 64);
-      g.fillStyle = '#111'; g.textAlign = 'center'; g.font = 'bold 22px sans-serif'; g.fillText(destName.slice(0, 10).toUpperCase(), 64, 110); g.font = 'bold 30px sans-serif'; g.fillText(left.toFixed(1), 64, 150); g.font = '18px sans-serif'; g.fillText('km', 64, 176);
-    });
-    const stone = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.9, 0.2), [lam(0xfafafa), lam(0xfafafa), lam(top), lam(0xfafafa), lam(0xffffff, { map: tex }), lam(0xffffff, { map: tex })]);
-    stone.position.y = 0.45; ms.add(stone);
-    ms.position.set(tmp.x, tmp.y, tmp.z); ms.rotation.y = tmp.h + Math.PI / 2 * road.fwdSign * 0; scene.add(ms);
-  }
+  const potGeo = sg(new THREE.CircleGeometry(1, 10).rotateX(-Math.PI / 2)), potMat = sh(new THREE.MeshLambertMaterial({ color: road.def.surface === 'dirt' ? 0x3e2b1a : 0x232323 }));
   const limitTex = canvasTex(128, 128, (g) => { g.fillStyle = '#fff'; g.beginPath(); g.arc(64, 64, 62, 0, 7); g.fill(); g.strokeStyle = '#d00'; g.lineWidth = 14; g.beginPath(); g.arc(64, 64, 54, 0, 7); g.stroke(); g.fillStyle = '#000'; g.font = 'bold 48px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(String(road.def.limit), 64, 68); });
-  for (let s = 40; s < total; s += 900) if (!inTerminus(road, s, road.fwdSign * H)) addSign(scene, road, s, limitTex, 1.0);
   const curveTex = canvasTex(128, 128, (g) => { g.fillStyle = '#fff'; g.beginPath(); g.moveTo(64, 4); g.lineTo(124, 120); g.lineTo(4, 120); g.closePath(); g.fill(); g.strokeStyle = '#d00'; g.lineWidth = 10; g.stroke(); g.strokeStyle = '#000'; g.lineWidth = 9; g.beginPath(); g.moveTo(50, 105); g.lineTo(50, 70); g.quadraticCurveTo(50, 45, 75, 45); g.stroke(); });
   const hornTex = signTex(['BLOW', 'HORN'], '#fff', '#c00', 128, 128);
-  let lastCurve = -999;
-  for (let i = 10; i < road.N - 10; i++) {
-    if (Math.abs(road.k[i]) > 1 / 70 && i * DS - lastCurve > 160) {
-      const s = Math.max(10, i * DS - 70); lastCurve = i * DS;
-      addSign(scene, road, s, india && (road.type === 'ghat' || road.type === 'snow') && R() < 0.6 ? hornTex : curveTex, 0.9);
-    }
-  }
+  const signMats = new Map();
+  const signMat = (tex) => { let m = signMats.get(tex); if (!m) { m = sh(new THREE.MeshLambertMaterial({ map: tex, transparent: true, side: THREE.DoubleSide })); signMats.set(tex, m); } return m; };
   const ads = india
     ? [['CHAI ☕ ₹10', 'DHABA 2 KM'], ['SHIV DHABA', 'PURE VEG'], ['DRIVE SLOW', 'LIVE LONG'], ['SHARAWANABHAWA BUS', 'BOOK NOW'], ['MASALA DOSA', 'NEXT EXIT'], ['SPEED THRILLS', 'BUT KILLS']]
     : [['DINER', 'NEXT EXIT'], ['MOTEL', '2 KM'], ['DRIVE SAFE'], ['SHARAWANABHAWA BUS', 'BOOK NOW']];
   const adCols = ['#c62828', '#1565c0', '#2e7d32', '#ef6c00', '#6a1b9a'];
-  for (let s = 350; s < total - 100; s += 700 + R() * 500) {
-    const sd = R() < 0.5 ? 1 : -1; if (biome === 'coastal' && sd < 0) continue;
-    if (inTerminus(road, s, sd * (H + 10), 20)) continue;
-    road.pointAt(s, sd * (H + 10), tmp);
-    if (!free(tmp.x, tmp.z, 7)) continue;
-    const y = ground(tmp.x, tmp.z);
-    const a = ads[Math.floor(R() * ads.length)];
-    const bb = new THREE.Group();
-    const face = new THREE.Mesh(new THREE.PlaneGeometry(8, 4), new THREE.MeshLambertMaterial({ map: signTex(a, adCols[Math.floor(R() * adCols.length)], '#fff', 256, 128), side: THREE.DoubleSide }));
-    face.position.y = 6; bb.add(face);
-    for (const x of [-2.5, 2.5]) { const p = box(0.2, 6, 0.2, lam(0x555555)); p.position.set(x, 3, 0); bb.add(p); }
-    bb.position.set(tmp.x, y, tmp.z); bb.rotation.y = tmp.h + Math.PI + (sd > 0 ? 0.5 : -0.5); scene.add(bb);
-  }
+  const adTex = ads.map((a, i) => signTex(a, adCols[i % adCols.length], '#fff', 256, 128));
+  const destName = route.to, lastS = stopS[nStops - 1];
+
+  // ---- roadside dressing for one chunk ----
+  out.dress = (c, grp) => {
+    const R = rng(seed * 7 + c * 7919 + 3);
+    const s0 = c * CHUNK * DS, s1 = Math.min(total, (c + 1) * CHUNK * DS);
+    const B = {};
+    const batch = (k, max) => (B[k] ||= new Batch(GM[k][0], GM[k][1], max));
+    const feat = { trees: [], bldg: [] };
+    const place = (fn, step, minOff, maxOff, both = true) => {
+      for (let s = Math.max(30, s0 + R() * step / dens); s < Math.min(s1, total - 10); s += step * (0.6 + R() * 0.8) / dens) {
+        const sides = both ? [1, -1] : [R() < 0.5 ? 1 : -1];
+        for (const sd of sides) {
+          const lat = sd * (H + minOff + R() * (maxOff - minOff));
+          if (inTerminus(road, s, lat, 10)) continue;
+          if (out.stops.some((st) => Math.abs(st.s - s) < 14) && sd === road.fwdSign && minOff < 12) continue;
+          road.pointAt(s, lat, tmp);
+          if (!free(tmp.x, tmp.z, minOff * 0.8)) continue;
+          if (biome === 'coastal' && sd < 0 && minOff > 6) continue; // sea side
+          const y = ground(tmp.x, tmp.z);
+          if (biome === 'coastal' && y < 1.2) continue;
+          fn(tmp.x, y, tmp.z, tmp.h, sd, s);
+        }
+      }
+    };
+    const tree = (x, y, z, big = 1, col) => {
+      const h = (2.5 + R() * 3) * big;
+      batch('trunk', 600).add(x, y, z, 0, 1, h, 1);
+      const r = (1.6 + R() * 1.6) * big;
+      batch('crown', 600).add(x, y + h + r * 0.6, z, R() * 3, r, r * 0.85, r, col || new THREE.Color().setHSL(0.25 + R() * 0.08, 0.45 + R() * 0.2, 0.22 + R() * 0.12));
+      feat.trees.push([x, z, r, 0]);
+    };
+    const pineTree = (x, y, z, snowy) => {
+      const h = 6 + R() * 9; batch('trunk', 600).add(x, y, z, 0, 0.8, 1.5, 0.8); feat.trees.push([x, z, h * 0.28, snowy ? 2 : 1]);
+      batch('pine', 600).add(x, y + 1, z, 0, h * 0.28, h, h * 0.28, snowy ? new THREE.Color().setHSL(0.35, 0.15, 0.55 + R() * 0.2) : new THREE.Color().setHSL(0.33, 0.45, 0.16 + R() * 0.08));
+    };
+    const palm = (x, y, z) => {
+      const h = 6 + R() * 5;
+      batch('trunk', 600).add(x, y, z, 0, 0.7, h, 0.7);
+      batch('palmLeaf', 300).add(x, y + h, z, R() * 3, 3 + R(), 1, 3 + R());
+      feat.trees.push([x, z, 3, 0]);
+    };
+    const building = (x, y, z, rot, sd, tall) => {
+      const w = 7 + R() * 10, d = 7 + R() * 8, h = tall ? 8 + R() * R() * 45 : 4 + R() * 9;
+      const cols = india ? ['#f5cba7', '#f9e79f', '#aed6f1', '#d7bde2', '#f5b7b1', '#a9dfbf', '#fdfefe', '#e5e8e8'] : ['#d5d8dc', '#f2f3f4', '#cacfd2', '#d6c7b0', '#e8dccb'];
+      const cc = cols[Math.floor(R() * cols.length)];
+      batch('bldg', 400).add(x, y - 0.5, z, rot, w, h, d, cc); feat.bldg.push([x, z, w, d, rot, cc]);
+    };
+    const hutAt = (x, y, z, rot) => {
+      const w = 3 + R() * 2.5;
+      const cols = ['#e8d5b0', '#d9b38c', '#f0e0c0', '#b0c4de', '#f4d03f'];
+      batch('hut', 200).add(x, y - 0.2, z, rot, w, 2.4, w * 0.8, cols[Math.floor(R() * cols.length)]);
+      const rc = R() < 0.5 ? '#8d6e63' : '#b71c1c';
+      batch('roof', 200).add(x, y + 2.2, z, rot, w * 0.95, 2.2, w * 0.8, rc); feat.bldg.push([x, z, w, w * 0.8, rot, rc]);
+    };
+    const town = townAt((s0 + s1) / 2) || townAt(s0) || townAt(s1);
+    // ---- biome dressing ----
+    if (town && biome !== 'city') {
+      // a market town around each stop: shops / houses lining the road
+      place((x, y, z, h, sd, s) => { if (townAt(s)) building(x, y, z, -h, 0, false); }, 15, 8, 13);
+      place((x, y, z, h, sd, s) => { if (townAt(s)) building(x, y, z, -h, 0, R() < 0.3); }, 24, 22, 45);
+    }
+    if (biome === 'plains') {
+      place((x, y, z, h, sd, s) => { if (!townAt(s)) tree(x, y, z, 1.1); }, 22, 6, 60);
+      place((x, y, z) => tree(x, y, z, 1.3), 45, 60, 200);
+      place((x, y, z, h) => hutAt(x, y, z, -h + Math.PI / 2), 180, 12, 50, false);
+      if (india) place((x, y, z) => batch('haystack', 60).add(x, y, z, 0, 1, 1, 1), 200, 18, 70, false);
+    } else if (biome === 'city') {
+      place((x, y, z, h) => building(x, y, z, -h, 0, true), 14, 9, 13);
+      place((x, y, z, h) => building(x, y, z, -h, 0, true), 20, 24, 40);
+      place((x, y, z) => tree(x, y, z, 0.6), 40, 2.0, 2.6);
+    } else if (biome === 'village') {
+      place((x, y, z, h) => hutAt(x, y, z, -h), 55, 7, 30);
+      place((x, y, z) => tree(x, y, z, 1.2), 16, 5, 70);
+      place((x, y, z) => palm(x, y, z), 60, 6, 40);
+      place((x, y, z) => batch('haystack', 60).add(x, y, z, 0, 0.8 + R() * 0.6, 0.8 + R() * 0.6, 0.8 + R() * 0.6), 70, 8, 45);
+    } else if (biome === 'desert') {
+      place((x, y, z) => { if (R() < 0.5) batch('cactus', 300).add(x, y, z, 0, 1, 1.5 + R() * 3, 1); else tree(x, y, z, 0.6, new THREE.Color(0x7d8f3a)); }, 40, 5, 90);
+      place((x, y, z) => batch('rock', 300).add(x, y + 0.3, z, R() * 3, 0.6 + R() * 2, 0.4 + R(), 0.6 + R() * 2, '#a1887f'), 60, 6, 120);
+    } else if (biome === 'mountain') {
+      place((x, y, z, h, sd) => { if (sd > 0 || R() < 0.6) (R() < 0.5 ? pineTree(x, y, z, false) : tree(x, y, z, 1.2)); }, 9, 4, 80);
+      place((x, y, z) => batch('rock', 300).add(x, y + 0.5, z, R() * 3, 1 + R() * 3, 1 + R() * 2, 1 + R() * 3, '#7f7f7f'), 30, 3, 25);
+    } else if (biome === 'snow') {
+      place((x, y, z) => pineTree(x, y, z, true), 12, 5, 90);
+      place((x, y, z) => batch('rock', 300).add(x, y + 0.5, z, R() * 3, 1 + R() * 3, 1 + R() * 2, 1 + R() * 3, '#5d6d7e'), 35, 3, 40);
+    } else if (biome === 'coastal') {
+      place((x, y, z, h, sd) => { if (sd > 0) palm(x, y, z); }, 9, 5, 70);
+      place((x, y, z, h, sd) => { if (sd > 0) hutAt(x, y, z, -h); }, 120, 10, 40);
+      for (let s = Math.ceil(s0 / 400) * 400 + 200; s < s1; s += 400) {
+        road.pointAt(s, -H - 70 - R() * 80, tmp);
+        if (ground(tmp.x, tmp.z) > 0.2) continue;
+        const b = box(2, 0.8, 7, lam([0x2e86c1, 0xe74c3c, 0xf4d03f][Math.floor(R() * 3)])); b.position.set(tmp.x, 0.6, tmp.z); b.rotation.y = R() * 3; grp.add(b);
+      }
+    }
+    // utility poles / street lights (lit roads: cities, expressways, towns)
+    const lit = biome === 'city' || road.type === 'expressway';
+    for (let s = Math.ceil(s0 / 38) * 38 + 20; s < s1; s += lit || townAt(s) ? 38 : 55) {
+      const on = lit || townAt(s);
+      const sd = on ? ((s / 38) % 2 < 1 ? 1 : -1) : road.fwdSign;
+      const lat = sd * (H + (on ? 1.2 : 3.5));
+      if (inTerminus(road, s, lat)) continue;
+      road.pointAt(s, lat, tmp);
+      const y = on ? tmp.y : ground(tmp.x, tmp.z);
+      const ph = on ? 9 : 7.5;
+      batch('pole', 40).add(tmp.x, y, tmp.z, 0, 1, ph, 1);
+      if (on) {
+        const rx = -Math.cos(tmp.h), rz = Math.sin(tmp.h);
+        batch('lampArm', 40).add(tmp.x - rx * sd * 1.2, y + ph, tmp.z - rz * sd * 1.2, -tmp.h + Math.PI / 2, 2.4, 1, 1);
+        batch('lamp', 40).add(tmp.x - rx * sd * 2.3, y + ph - 0.1, tmp.z - rz * sd * 2.3, -tmp.h);
+      }
+    }
+    for (const k in B) B[k].build(grp, quality === 'high');
+    // speed cameras, breakers, potholes in this chunk
+    for (const cam of out.cameras) if (cam.s >= s0 && cam.s < s1) buildCamera(grp, road, cam.s);
+    for (const br of out.breakers) if (br.s >= s0 && br.s < s1) buildBreaker(grp, road, br.s);
+    for (const p of out.potholes) {
+      if (p.s < s0 || p.s >= s1) continue;
+      road.pointAt(p.s, p.lat, tmp);
+      const m = new THREE.Mesh(potGeo, potMat); m.scale.set(p.r, 1, p.r * 1.3); m.position.set(tmp.x, tmp.y + 0.075, tmp.z); m.rotation.y = p.rot; grp.add(m);
+    }
+    // milestones every km (distance to destination), speed-limit signs every 2 km
+    for (let s = Math.ceil((s0 - 150) / 1000) * 1000 + 150; s < s1; s += 1000) {
+      if (s < s0 || s > lastS) continue;
+      if (inTerminus(road, s, road.fwdSign * (H + 1.8))) continue;
+      road.pointAt(s, road.fwdSign * (H + 1.8), tmp);
+      const left = Math.max(0, Math.round((lastS - s) / 1000));
+      const top = india ? (road.type === 'expressway' || road.type === 'highway' ? '#f9d71c' : '#2e7d32') : '#ffffff';
+      const tex = canvasTex(128, 192, (g) => {
+        g.fillStyle = '#fafafa'; g.fillRect(0, 0, 128, 192); g.fillStyle = top; g.fillRect(0, 0, 128, 64);
+        g.fillStyle = '#111'; g.textAlign = 'center'; g.font = 'bold 22px sans-serif'; g.fillText(destName.slice(0, 10).toUpperCase(), 64, 110); g.font = 'bold 34px sans-serif'; g.fillText(String(left), 64, 152); g.font = '18px sans-serif'; g.fillText('km', 64, 178);
+      });
+      const fm = lam(0xffffff, { map: tex });
+      const stone = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.9, 0.2), [lam(0xfafafa), lam(0xfafafa), lam(top), lam(0xfafafa), fm, fm]);
+      stone.position.set(tmp.x, tmp.y + 0.45, tmp.z); stone.rotation.y = tmp.h; grp.add(stone);
+    }
+    for (let s = Math.ceil((s0 - 40) / 2000) * 2000 + 40; s < s1; s += 2000) if (s >= s0 && !inTerminus(road, s, road.fwdSign * H)) addSign(grp, road, s, limitTex, 1.0, signMat);
+    // curve / horn warnings ahead of sharp bends
+    let lastCurve = -999;
+    for (let i = Math.max(10, c * CHUNK); i < Math.min(road.N - 10, (c + 1) * CHUNK); i++) {
+      if (Math.abs(road.k[i]) > 1 / 70 && i * DS - lastCurve > 160 && Math.abs(road.k[i - 18] || 0) < 1 / 70) {
+        const s = Math.max(10, i * DS - 70); lastCurve = i * DS;
+        addSign(grp, road, s, india && (road.type === 'ghat' || road.type === 'snow') && R() < 0.6 ? hornTex : curveTex, 0.9, signMat);
+      }
+    }
+    // town entry boards
+    out.stops.forEach((st, k) => {
+      if (k === 0 || k === nStops - 1) return;
+      const s = st.s - 650; if (s < s0 || s >= s1) return;
+      addSign(grp, road, s, signTex([st.name.toUpperCase().slice(0, 18), india ? 'स्वागत है · WELCOME' : 'WELCOME'], '#1b5e20', '#fff', 256, 128), 2.2);
+    });
+    // billboards
+    for (let s = s0 + 300 + R() * 600; s < s1 - 50; s += 900 + R() * 900) {
+      const sd = R() < 0.5 ? 1 : -1; if (biome === 'coastal' && sd < 0) continue;
+      if (inTerminus(road, s, sd * (H + 10), 20) || busy(s, 60)) continue;
+      road.pointAt(s, sd * (H + 10), tmp);
+      if (!free(tmp.x, tmp.z, 7)) continue;
+      const y = ground(tmp.x, tmp.z);
+      const bb = new THREE.Group();
+      const face = new THREE.Mesh(new THREE.PlaneGeometry(8, 4), signMat(adTex[Math.floor(R() * adTex.length)]));
+      face.position.y = 6; bb.add(face);
+      for (const x of [-2.5, 2.5]) { const p = box(0.2, 6, 0.2, lam(0x555555)); p.position.set(x, 3, 0); bb.add(p); }
+      bb.position.set(tmp.x, y, tmp.z); bb.rotation.y = tmp.h + Math.PI + (sd > 0 ? 0.5 : -0.5); grp.add(bb);
+    }
+    // anything not shared belongs to this chunk and is freed with it
+    grp.traverse((o) => { if (o.material) for (const m of [].concat(o.material)) if (!shared.has(m)) m.userData.own = true; });
+    grp.userData.feat = feat;
+  };
   return out;
 }
 
-function addSign(scene, road, s, tex, size) {
+function addSign(scene, road, s, tex, size, matFn) {
   const t = {}; road.pointAt(s, road.fwdSign * (road.H + 1.4), t);
   const g = new THREE.Group();
   const p = box(0.08, 2.4, 0.08, lam(0x888888)); p.position.y = 1.2; g.add(p);
-  const f = new THREE.Mesh(new THREE.PlaneGeometry(size, size), new THREE.MeshLambertMaterial({ map: tex, transparent: true, side: THREE.DoubleSide })); f.position.y = 2.4 + size / 2 - 0.2; g.add(f);
+  const f = new THREE.Mesh(new THREE.PlaneGeometry(size, size * (tex.image && tex.image.height < tex.image.width ? tex.image.height / tex.image.width : 1)), matFn ? matFn(tex) : new THREE.MeshLambertMaterial({ map: tex, transparent: true, side: THREE.DoubleSide })); f.position.y = 2.4 + size / 2 - 0.2; g.add(f);
   g.position.set(t.x, t.y, t.z); g.rotation.y = t.h + Math.PI; scene.add(g);
 }
 

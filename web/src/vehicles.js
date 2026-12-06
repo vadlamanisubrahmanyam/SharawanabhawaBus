@@ -320,6 +320,56 @@ function tempoProto() {
   return P.done();
 }
 
+// ---------------------------------------------------------------- farm tractor with a two-wheel trolley (India)
+function tractorProto() {
+  const L = 8.4, W = 2.15, P = new Parts(L, W);
+  // tractor (front at +z): bonnet, grille, engine, fuel tank, mudguards over big rear wheels, seat, wheel, exhaust
+  P.box('paint', 0.78, 0.62, 1.55, [0, 1.12, 3.32]);
+  P.add('paint', new THREE.CylinderGeometry(0.39, 0.39, 1.55, 14, 1, false, 0, Math.PI), [0, 1.42, 3.32], [R90, 0, 0], [1, 1, 0.35]);
+  P.box('trim', 0.7, 0.55, 0.06, [0, 1.12, 4.1]);
+  for (let k = 0; k < 5; k++) P.box('chrome', 0.6, 0.03, 0.02, [0, 0.92 + k * 0.1, 4.14]);
+  P.box('trim', 0.6, 0.5, 1.0, [0, 0.62, 3.0]);
+  P.box('trim', 0.5, 0.45, 1.1, [0, 0.7, 2.0]);
+  P.cyl('trim', 0.05, 0.05, 1.1, [0.28, 1.9, 2.75]);
+  P.cyl('chrome', 0.07, 0.05, 0.12, [0.28, 2.48, 2.75]);
+  for (const sx of [1, -1]) {
+    P.add('paint', new THREE.CylinderGeometry(0.86, 0.86, 0.46, 16, 1, true, -R90, Math.PI), [sx * 0.86, 0.78, 1.55], [0, 0, R90]);
+    P.box('paint', 0.46, 0.04, 0.5, [sx * 0.86, 0.8, 2.36]);
+    P.box('head', 0.16, 0.16, 0.05, [sx * 0.28, 1.25, 4.13]);
+    P.box(sx > 0 ? 'indL' : 'indR', 0.08, 0.08, 0.05, [sx * 0.4, 1.5, 4.0]);
+    P.heads.push([sx * 0.28, 1.25, 4.2]);
+    P.wheel(sx * 0.78, 3.62, 0.42, 0.22, 'steel', true).wheel(sx * 0.86, 1.55, 0.75, 0.4, 'steel');
+  }
+  P.box('seat', 0.5, 0.12, 0.45, [0, 1.42, 1.25]);
+  P.box('seat', 0.5, 0.4, 0.08, [0, 1.65, 1.02]);
+  P.add('trim', new THREE.TorusGeometry(0.19, 0.025, 6, 16), [0, 1.85, 1.78], [-0.9, 0, 0]);
+  P.cyl('trim', 0.025, 0.025, 0.45, [0, 1.68, 1.9], [-0.9, 0, 0]);
+  // driver
+  P.cyl('rider', 0.17, 0.2, 0.6, [0, 1.8, 1.3]);
+  P.add('skin', new THREE.SphereGeometry(0.12, 10, 8), [0, 2.24, 1.32]);
+  P.add('cloth', new THREE.SphereGeometry(0.135, 10, 6, 0, Math.PI * 2, 0, Math.PI / 2), [0, 2.28, 1.32]);
+  P.box('pants', 0.36, 0.14, 0.45, [0, 1.52, 1.5]);
+  // hitch + drawbar
+  P.box('trim', 0.12, 0.1, 1.2, [0, 0.62, 0.35]);
+  // trolley: steel bed with tall painted sides, load heaped above
+  const tz = -2.2, tl = 3.9;
+  P.box('trim', W - 0.1, 0.14, tl, [0, 0.98, tz]);
+  for (const sx of [1, -1]) {
+    P.box('paint2', 0.06, 0.8, tl, [sx * (W / 2 - 0.03), 1.45, tz]);
+    for (let k = 0; k < 4; k++) P.box('trim', 0.07, 0.82, 0.06, [sx * (W / 2 - 0.01), 1.45, tz - tl / 2 + 0.1 + k * (tl - 0.2) / 3]);
+    P.add('paint2', new THREE.CylinderGeometry(0.55, 0.55, 0.3, 12, 1, true, -R90, Math.PI), [sx * 0.96, 0.62, tz], [0, 0, R90]);
+    P.box('tail', 0.14, 0.12, 0.04, [sx * 0.82, 0.95, tz - tl / 2 - 0.03]);
+    P.box(sx > 0 ? 'indL' : 'indR', 0.08, 0.08, 0.04, [sx * 0.98, 0.95, tz - tl / 2 - 0.03]);
+    P.tails.push([sx * 0.82, 0.95, tz - tl / 2 - 0.08]);
+    P.wheel(sx * 0.96, tz, 0.45, 0.26, 'steel');
+  }
+  for (const z of [tz - tl / 2 + 0.03, tz + tl / 2 - 0.03]) P.box('paint2', W - 0.1, 0.8, 0.06, [0, 1.45, z]);
+  P.add('art', new THREE.PlaneGeometry(W - 0.2, 0.7), [0, 1.45, tz - tl / 2 - 0.01], [0, Math.PI, 0]);
+  P.add('cloth', new THREE.SphereGeometry(1, 14, 8, 0, Math.PI * 2, 0, Math.PI / 2), [0, 1.82, tz], [0, 0, 0], [W / 2 - 0.1, 0.75, tl / 2 - 0.1]);
+  P.add('plate', new THREE.PlaneGeometry(0.42, 0.11), [0, 0.8, tz - tl / 2 - 0.04], [0, Math.PI, 0]);
+  return P.done();
+}
+
 // ---------------------------------------------------------------- auto-rickshaw & motorbike
 function autoProto() {
   const L = 2.7, W = 1.32;
@@ -432,18 +482,33 @@ function textTex(text, col) {
 }
 
 // returns { group, wheels, frontWheels, lamps, mirrorPos, heads, tails }
-export function buildBusExterior(def, liv, opts = {}) {
-  const lht = opts.lht !== false, hiTex = opts.hiTex !== false;
+// shared bus body layout, used by the exterior and by the interior (interior.js) so they line up
+export function busLayout(def) {
   const L = def.len, W = def.wid, Hh = def.hei, CL = 0.38;
   const coach = ['express', 'sleeper', 'luxury'].includes(def.id), dd = def.decks === 2, mini = def.len < 9;
-  const g = new THREE.Group();
   const b = 0.12, e = 0.11, zf = L / 2 - e, zr = -L / 2 + e, yb = CL + e, yt = Hh - e;
-  const ax = axles(def), wr = 0.52, ra = 0.64;
   const rake = coach ? 0.62 : dd ? 0.1 : mini ? 0.32 : 0.22;
   const wsB = coach ? 1.2 : 1.3, frontTop = yt - 0.32;
   const zAt = (y) => (y <= wsB ? zf : zf - rake * Math.min(1, (y - wsB) / (frontTop - wsB)));
   const mid = CL + (Hh - CL) * 0.5;
   const wsT = dd ? mid - 0.1 : frontTop - 0.02;
+  const bands = dd ? [[1.45, mid - 0.25], [mid + 0.35, yt - 0.28]] : def.id === 'sleeper' ? [[1.1, 1.72], [2.2, Hh - 0.45]] : [[coach ? 1.45 : mini ? 1.35 : 1.55, Hh - (coach ? 0.42 : 0.38)]];
+  const rear = zr + 0.45;
+  const pillarZ = bands.map(([y0, y1]) => {
+    const f0 = zAt(y0) - 0.22, f1 = zAt(y1) - 0.22;
+    const step = coach && def.id !== 'sleeper' ? 1.9 : 1.2, n = Math.max(2, Math.round((f1 - rear) / step)), out = [];
+    for (let i = 1; i < n; i++) out.push(rear + i * ((Math.min(f0, f1) - rear) / n));
+    return out;
+  });
+  return { L, W, Hh, CL, coach, dd, mini, b, e, zf, zr, yb, yt, rake, wsB, frontTop, zAt, mid, wsT, bands, rear, pillarZ, pw: coach ? 0.06 : 0.12 };
+}
+export { shapeOf, extrudeSide, slab, Parts, mergeList, bake };
+
+export function buildBusExterior(def, liv, opts = {}) {
+  const lht = opts.lht !== false, hiTex = opts.hiTex !== false;
+  const { L, W, Hh, CL, coach, dd, b, e, zf, zr, yb, yt, rake, wsB, frontTop, zAt, mid, wsT, bands, rear, pillarZ, pw } = busLayout(def);
+  const g = new THREE.Group();
+  const ax = axles(def), wr = 0.52, ra = 0.64;
   // body
   const c = [['M', zr + 0.35, yb]];
   arches(c, ax, yb, wr, ra);
@@ -460,17 +525,12 @@ export function buildBusExterior(def, liv, opts = {}) {
   body.castShadow = true; g.add(body);
   const P = new Parts(L, W);
   // side glazing
-  const bands = dd ? [[1.45, mid - 0.25], [mid + 0.35, yt - 0.28]] : def.id === 'sleeper' ? [[1.1, 1.72], [2.2, Hh - 0.45]] : [[coach ? 1.45 : mini ? 1.35 : 1.55, Hh - (coach ? 0.42 : 0.38)]];
-  const rear = zr + 0.45, glassShapes = [], pillars = [];
-  for (const [y0, y1] of bands) {
+  const glassShapes = [], pillars = [];
+  bands.forEach(([y0, y1], bi) => {
     const f0 = zAt(y0) - 0.22, f1 = zAt(y1) - 0.22, q = 0.1;
     glassShapes.push(shapeOf([['M', rear + q, y0], ['L', f0 - q, y0], ['Q', f0, y0, f0 - (f0 - f1) * (q / (y1 - y0)), y0 + q], ['L', f1 + (f0 - f1) * (q / (y1 - y0)), y1 - q], ['Q', f1, y1, f1 - q, y1], ['L', rear + q, y1], ['Q', rear, y1, rear, y1 - q], ['L', rear, y0 + q], ['Q', rear, y0, rear + q, y0]]));
-    const step = coach && def.id !== 'sleeper' ? 1.9 : 1.2, n = Math.max(2, Math.round((f1 - rear) / step));
-    for (let i = 1; i < n; i++) {
-      const z = rear + i * ((Math.min(f0, f1) - rear) / n), pw = coach ? 0.06 : 0.12;
-      pillars.push(shapeOf([['M', z - pw / 2, y0 - 0.01], ['L', z + pw / 2, y0 - 0.01], ['L', z + pw / 2, y1 + 0.01], ['L', z - pw / 2, y1 + 0.01]]));
-    }
-  }
+    for (const z of pillarZ[bi]) pillars.push(shapeOf([['M', z - pw / 2, y0 - 0.01], ['L', z + pw / 2, y0 - 0.01], ['L', z + pw / 2, y1 + 0.01], ['L', z - pw / 2, y1 + 0.01]]));
+  });
   P.add('glass', extrudeSide(glassShapes, W + 0.02, 0, 1));
   P.add(coach ? 'trim' : 'paint', extrudeSide(pillars, W + 0.045, 0, 1));
   // windshield(s) + destination board
@@ -585,6 +645,11 @@ export function buildVehicle(type, R, india, night = false) {
     col2 = india ? [0xe67e22, 0xf1c40f, 0x2e86c1, 0x27ae60][Math.floor(R() * 4)] : 0xeeeeee;
     cloth = [0x1f4f8f, 0x2e7d32, 0x6d4c41, 0xc9a227][Math.floor(R() * 4)];
     if (india) plate = 'y';
+  } else if (type === 'tractor') {
+    pr = proto('tractor', tractorProto);
+    col = [0xc62828, 0x1565c0, 0x2e7d32, 0xef6c00][Math.floor(R() * 4)];
+    col2 = [0x2e7d32, 0x1565c0, 0x8d6e63, 0xc0392b][Math.floor(R() * 4)];
+    cloth = R() < 0.5 ? 0xcdb06a : 0x6f9a3a; plate = 'y';
   } else if (type === 'auto') {
     pr = proto('auto', autoProto);
     const green = R() < 0.5;

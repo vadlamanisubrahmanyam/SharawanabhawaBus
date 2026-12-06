@@ -2,11 +2,13 @@
 import * as THREE from 'three';
 import { Road, DS } from './road.js';
 import { buildScenery } from './scenery.js';
-import { buildBus, buildPerson, drawDash } from './models.js';
+import { buildBus, buildPerson, drawDash, axles } from './models.js';
 import { setVehicleQuality } from './vehicles.js';
-import { terminusSpots, TERM } from './terminus.js';
+import { terminusSpots, TERM, termHit, termWallCross } from './terminus.js';
+import { PLZ } from './plaza.js';
 import { Traffic } from './traffic.js';
-import { ROAD_TYPES, BUSES, WEATHERS, TIMES } from './data.js';
+import { ROAD_TYPES, BUSES, WEATHERS, TIMES, routeKm } from './data.js';
+import { Streamer, rebase } from './stream.js';
 import { rng, hashStr, clamp, lerp } from './util.js';
 
 const G = 9.81;
@@ -83,17 +85,50 @@ export class Game {
     this.lht = side === 'left';
     this.scene = new THREE.Scene();
     setVehicleQuality(set.quality);
-    const road = this.road = new Road(cfg.roadType, typeDef, seed, side);
-    road.flats = terminusSpots(road).map((s) => ({ s, half: TERM.half, depth: TERM.depth, side: road.fwdSign }));
-    road.buildMeshes(this.scene, set.quality);
     const route = cfg.route || { from: 'Depot', to: 'Terminus', stops: ['Depot', 'Market', 'Junction', 'Temple Road', 'Terminus'] };
     this.route = route;
-    this.world = buildScenery(this.scene, road, { quality: set.quality, country, route, seed, india: country.autos, night: cfg.time !== 'day' });
+    // real distances: stop positions from the route's km table (scaled by the Trip length setting)
+    const scale = clamp(+set.trip || 1, 0.05, 1);
+    const kms = routeKm(route, cfg.roadType, seed);
+    const span = kms[kms.length - 1];
+    let stopS = kms.map((k) => 70 + k * 1000 * scale);
+    for (let k = 1; k < stopS.length; k++) stopS[k] = Math.max(stopS[k], stopS[k - 1] + 450); // keep stops apart on Quick trips
+    const length = stopS[stopS.length - 1] + 70;
+    this.tripKm = span; this.tripScale = scale;
+    const road = this.road = new Road(cfg.roadType, typeDef, seed, side, length);
+    // long routes (150 km+): a mandatory food + fuel halt at a highway plaza roughly every 250 km, kept clear of stops
+    const plazaS = [];
+    if (span >= 150) {
+      const n = Math.max(1, Math.round(span / 250)), gap = Math.max(700, 3000 * scale);
+      for (let k = 0; k < n; k++) {
+        let ps = length * (k + 1) / (n + 1);
+        for (let t = 0; t < 12 && stopS.some((s) => Math.abs(s - ps) < gap); t++) ps += gap * 0.5;
+        if (ps < length - 1500) plazaS.push(ps);
+      }
+    }
+    this.plazaS = plazaS;
+    road.flats = terminusSpots(road).map((s) => ({ s, half: TERM.half, depth: TERM.depth, side: road.fwdSign }))
+      .concat(plazaS.map((s) => ({ s, half: PLZ.half, depth: PLZ.depth, side: road.fwdSign })));
+    road.buildStatic(this.scene);
+    // fuel: one station mid-route on short trips, one roughly every 90 km on long ones
+    const fuelS = [];
+    const nf = Math.max(1, Math.round(length / 90000));
+    for (let k = 0; k < nf; k++) {
+      let fs = length * ((k + 0.5) / nf);
+      if (nf === 1) fs = (stopS[Math.floor(stopS.length / 2)] + stopS[Math.floor(stopS.length / 2) - 1]) / 2;
+      for (let t = 0; t < 10 && (plazaS.some((p) => Math.abs(p - fs) < 2000) || (nf > 1 && stopS.some((q) => Math.abs(q - fs) < 500))); t++) fs += 700;
+      fuelS.push(fs);
+    }
+    this.world = buildScenery(this.scene, road, { quality: set.quality, country, route, seed, india: country.autos, night: cfg.time !== 'day', stopS, fuelS, plazaS, plazaMandatory: plazaS.length > 0 });
+    this.zones = [...this.world.termini, ...this.world.plazas];
+    rebase(this.scene);
+    const fogFar = (set.quality === 'low' ? 450 : set.quality === 'high' ? 1300 : 800) * WEATHERS[cfg.weather].fog;
+    this.stream = new Streamer(this.scene, road, this.world.dress, set.quality, Math.max(380, Math.min(1100, fogFar + 120)));
     this.setupSky(cfg.weather, cfg.time, typeDef);
     // bus
-    this.busDef = BUSES.find((b) => b.id === cfg.busId);
+    this.busDef = BUSES.find((b) => b.id === cfg.busId); this.axZ = null;
     const liv = this.store.livery(cfg.busId);
-    this.bus = buildBus(this.busDef, liv, { lht: this.lht, dest: route.to, garland: country.autos });
+    this.bus = buildBus(this.busDef, liv, { lht: this.lht, dest: route.to, garland: country.autos, night: cfg.time !== 'day' });
     this.scene.add(this.bus);
     this.addDoor();
     this.headlight = new THREE.SpotLight(0xfff1d0, 0, 140, 0.45, 0.6, 0.6);
@@ -102,7 +137,7 @@ export class Game {
     this.bus.add(this.headlight, this.headTarget); this.headlight.target = this.headTarget;
     // initial state
     const s0 = this.world.stops[0].s - 4;
-    const P = road.pointAt(s0, this.world.stops[0].bayLat + 0.2 * road.fwdSign);
+    const P = road.pointAt(s0, this.world.stops[0].bayLat + (this.world.stops[0].term ? -0.25 : 0.2) * road.fwdSign);
     const d = this.busDef;
     this.b = {
       x: P.x, z: P.z, y: P.y, yaw: P.h, v: 0, steer: 0, gear: 'D', rpm: 700, gearNo: 1,
@@ -111,6 +146,8 @@ export class Game {
       doors: false, doorT: 0, lights: cfg.time !== 'day', ind: 0, hazard: false, wipers: cfg.weather === 'rain' || cfg.weather === 'snow', wiperT: 0,
       handbrake: false, accel: 0, latAcc: 0, offroad: false, engineOn: true,
     };
+    this.stream.prime(this.b.x, this.b.z);
+    road.follow(this.b.x, this.b.z, this.b.y);
     // gameplay
     const g = this.g = {
       t: 0, clockH: TIMES[cfg.time].hour, money0: st.money,
@@ -119,7 +156,7 @@ export class Game {
       wrongT: 0, speedT: 0, finished: false, hits: 0, lightsWarned: false, cash: 0, ontime: 0, late: 0, missed: 0,
     };
     const avg = typeDef.limit / 3.6 * (['ghat', 'snow', 'village', 'city'].includes(cfg.roadType) ? 0.42 : 0.55);
-    this.sched = this.world.stops.map((s, k) => 25 + (s.s - this.world.stops[0].s) / avg + k * 25);
+    this.sched = this.world.stops.map((s, k) => 25 + (s.s - this.world.stops[0].s) / avg + k * 25 + 75 * this.plazaS.filter((p) => p < s.s).length);
     // waiting passengers
     const R = rng(seed + 99);
     this.people = [];
@@ -133,7 +170,7 @@ export class Game {
         this.scene.add(p); stp.waiting.push(p);
       }
     });
-    this.traffic = new Traffic(this.scene, road, { seed, density: cfg.density || set.density, country, night: this.dark });
+    this.traffic = new Traffic(this.scene, road, { seed, density: cfg.density || set.density, country, night: this.dark, stops: this.world.stops });
     for (let k = 0; k < 40; k++) this.traffic.update(0.05, { s: this.b.s, lat: 999, v: 0, W: 0, L: 0, dirSign: 1, horn: false }, null, null);
     this.weather = cfg.weather; this.makeParticles(cfg.weather);
     this.view = set.camera || 'cockpit';
@@ -142,7 +179,7 @@ export class Game {
     this.clock.getDelta();
     this.toast(`${route.from} → ${route.to}`, 3);
     if (this.b.damage >= 70) this.toast('Your bus is badly damaged — repair it in the Garage', 4, 'bad');
-    this.toast(this.cfg.mode === 'career' ? 'Open the doors (O / 🚪) to board passengers' : 'Free drive — enjoy the road!', 4);
+    this.toast(this.cfg.mode === 'career' ? 'Open the doors (O / 🚪) to board passengers, then leave the bus stand by the EXIT gate' : 'Free drive — pull out of Platform 1 and leave by the EXIT gate', 5);
   }
 
   addDoor() {
@@ -252,6 +289,8 @@ export class Game {
     this.gameplay(dt);
     this.traffic.update(dt, this.b, this.world.tolls[0] && !this.world.tolls[0].passed ? this.world.tolls[0] : null, this.audio);
     this.traffic.collide(this.b, (rel, type) => this.crash(rel, type));
+    this.stream.update(this.b.x, this.b.z, this.ui.loadBudget || 4);
+    this.road.follow(this.b.x, this.b.z, this.b.y);
     this.animate(dt);
     this.updateCamera(dt);
     this.render();
@@ -261,6 +300,7 @@ export class Game {
   // ---------------------------------------------------------------- physics
   physics(dt) {
     const b = this.b, d = this.busDef, road = this.road, inp = this.ui.input;
+    const px = b.x, pz = b.z, pyaw = b.yaw;
     const W = WEATHERS[this.weather];
     // steering
     const maxSteer = 0.62;
@@ -301,8 +341,16 @@ export class Game {
     b.yaw += yawRate * dt;
     b.x += Math.sin(b.yaw) * b.v * dt; b.z += Math.cos(b.yaw) * b.v * dt;
     // road space
-    const pr = road.project(b.x, b.z, b.i);
+    let pr = road.project(b.x, b.z, b.i);
     b.i = pr.i; b.s = pr.s; b.lat = pr.lat;
+    // bus stands: walls, platform, building and parked buses are solid
+    const T = this.zones.find((t) => b.s > t.S0 - 10 && b.s < t.S1 + 10);
+    if (T && this.termCollide(T, b, d)) {
+      const impact = Math.abs(b.v);
+      b.x = px; b.z = pz; b.yaw = pyaw; b.v = -b.v * 0.12;
+      if (impact > 2.2) this.crash(impact * 0.8, 'barrier'); else if (impact > 0.3) this.audio.bump(0.25);
+      pr = road.project(b.x, b.z, b.i); b.i = pr.i; b.s = pr.s; b.lat = pr.lat;
+    }
     b.dirSign = Math.cos(b.yaw - pr.h) >= 0 ? 1 : -1;
     // limits / barriers
     const H = road.H, hw = d.wid / 2, rails = road.def.rails;
@@ -314,7 +362,8 @@ export class Game {
     if (road.median > 1) { if (road.fwdSign < 0) hi = Math.min(hi, -road.median / 2 + 0.4 - hw); else lo = Math.max(lo, road.median / 2 - 0.4 + hw); }
     let pad = false;
     for (const f of this.world.fuels) if (Math.abs(b.s - f.s) < 16) { pad = true; if (road.fwdSign < 0) lo = Math.min(lo, -H - 16); else hi = Math.max(hi, H + 16); }
-    for (const st of this.world.stops) if (Math.abs(b.s - st.s) < 16) { pad = true; if (road.fwdSign < 0) lo = Math.min(lo, -H - 2.6); else hi = Math.max(hi, H + 2.6); }
+    if (T) { pad = true; const ext = H + T.depth - 0.5; if (road.fwdSign < 0) lo = Math.min(lo, -ext); else hi = Math.max(hi, ext); }
+    for (const st of this.world.stops) if (!st.term && Math.abs(b.s - st.s) < 16) { pad = true; if (road.fwdSign < 0) lo = Math.min(lo, -H - 2.6); else hi = Math.max(hi, H + 2.6); }
     let push = 0;
     if (b.lat < lo) push = lo - b.lat; else if (b.lat > hi) push = hi - b.lat;
     if (push !== 0) {
@@ -335,6 +384,7 @@ export class Game {
     const ground = (x, z) => {
       const p = road.project(x, z, b.i);
       const al = Math.abs(p.lat);
+      if (T && road.fwdSign * p.lat > H + 0.3 && p.s > T.S0 && p.s < T.S1) return p.y + 0.075;
       if (al <= H + 0.2 || (pad && al < H + 16 && road.fwdSign * p.lat > 0)) return p.y + 0.06;
       const th = road.terrainH(x, z);
       if (al < H + 5) return lerp(p.y + 0.06, Math.max(th, p.y - 0.9), (al - H) / 5);
@@ -359,8 +409,33 @@ export class Game {
     const tr = b.gear === 'N' ? 700 + inp.throttle * 1800 : 750 + frac * 1500 + thr * 250;
     b.rpm = lerp(b.rpm, b.engineOn && b.fuel > 0 ? tr : 0, Math.min(1, dt * 6));
     // fuel
-    if (!this.cfg.freeFuel) b.fuel = Math.max(0, b.fuel - dt * (0.00002 + thr * Math.max(2, sp) * 0.000105));
+    if (!this.cfg.freeFuel) b.fuel = Math.max(0, b.fuel - dt * (0.0000015 + sp * 0.000001 * (0.55 + thr * 0.9) / this.tripScaleFuel()));
     if (b.fuel <= 0 && !this.g.outFuel) { this.g.outFuel = true; this.toast('Out of fuel! Call for help in the pause menu.', 4, 'bad'); }
+  }
+
+  // on shortened trips fuel burns faster so the tank still matters
+  tripScaleFuel() { return Math.max(0.1, this.tripScale || 1); }
+
+  // sample the bus outline in road space against the bus-stand obstacles
+  termCollide(T, b, d) {
+    const road = this.road, H = road.H, fs = road.fwdSign;
+    const fx = Math.sin(b.yaw), fz = Math.cos(b.yaw), sx = Math.cos(b.yaw), sz = -Math.sin(b.yaw);
+    const hl = d.len / 2, hw = d.wid / 2, p = this._tp || (this._tp = {});
+    // outline, walked around the perimeter: body points test the solid obstacles, edges test the front wall line
+    const ps = this._tps || (this._tps = new Float64Array(20)), A = [-1, -0.5, 0, 0.5, 1];
+    for (let k = 0; k < 10; k++) {
+      const a = k < 5 ? A[k] : A[9 - k], c = k < 5 ? -1 : 1;
+      road.project(b.x + fx * a * hl + sx * c * hw, b.z + fz * a * hl + sz * c * hw, b.i, p);
+      ps[k * 2] = p.s; ps[k * 2 + 1] = fs * p.lat - H;
+      if (termHit(T, p.s, ps[k * 2 + 1], false)) return true;
+    }
+    for (let k = 0; k < 10; k++) { const j = (k + 1) % 10; if (termWallCross(T, ps[k * 2], ps[k * 2 + 1], ps[j * 2], ps[j * 2 + 1])) return true; }
+    for (const az of (this.axZ ||= axles(d))) for (const c of [-1, 1]) {
+      const x = b.x + fx * az + sx * c * (hw - 0.21), z = b.z + fz * az + sz * c * (hw - 0.21);
+      road.project(x, z, b.i, p);
+      if (termHit(T, p.s, fs * p.lat - H, true)) return true;
+    }
+    return false;
   }
 
   crash(rel, type) {
@@ -377,8 +452,8 @@ export class Game {
     this.audio.crash();
     this.ui.flash('rgba(255,40,40,0.35)');
     if (this.cfg.mode === 'career') {
-      const fine = type === 'barrier' ? 0 : type === 'animal' ? 2000 : 1000 + Math.round(rel * 80);
-      if (fine) { g.fines += fine; this.money(-fine, type === 'animal' ? 'Hit an animal!' : 'Collision fine'); }
+      const fine = type === 'barrier' ? 0 : type === 'animal' ? 2000 : type === 'person' ? 5000 : 1000 + Math.round(rel * 80);
+      if (fine) { g.fines += fine; this.money(-fine, type === 'animal' ? 'Hit an animal!' : type === 'person' ? 'Hit a pedestrian!' : 'Collision fine'); }
       else this.toast('Scraped the barrier!', 1.5, 'bad');
     }
     if (b.damage >= 100 && !g.finished) { this.toast('Bus broke down! Trip abandoned.', 4, 'bad'); this.finish(true); }
@@ -455,17 +530,22 @@ export class Game {
       if (Math.abs(b.s - f.s) < 18 && road.fwdSign * b.lat > road.H - 3.5 && Math.abs(b.v) < 0.3 && b.fuel < 0.999) {
         const add = Math.min(1 - b.fuel, dt * 0.12);
         b.fuel += add; g.outFuel = false;
-        const cost = add * 9000;
+        const cost = add * 22000; // ~240 L tank of diesel
         if (career) { this.store.d.money -= cost; g.fuelCost += cost; }
         g.refuel = 0.3;
       }
     }
+    this.plazaStep(dt, career);
     if (g.refuel > 0) g.refuel -= dt;
     // ---- bus stops / passengers ----
     if (g.finished) return;
     const stops = W.stops;
     const st = stops[g.nextStop];
     if (!st) return;
+    if (st.term && !st.term.origin && !g.termTip && st.s - b.s < 600) {
+      g.termTip = true;
+      this.toast(`${st.name} bus stand ahead — turn ${this.lht ? 'left' : 'right'} through the ENTRY gate and stop at Platform 1`, 5);
+    }
     const atBay = Math.abs(b.s - st.s) < 11 && Math.abs(b.lat - st.bayLat) < 2.8 && Math.abs(b.v) < 0.4;
     if (atBay && b.doors) {
       if (!g.boarding) {
@@ -490,7 +570,7 @@ export class Game {
           const person = st.waiting.pop();
           const dest = g.nextStop + 1 + Math.floor(Math.random() * (stops.length - 1 - g.nextStop));
           const dist = stops[dest].s - st.s;
-          const fare = Math.round((10 + dist * 0.012) * this.busDef.fare * (this.road.def.limit >= 80 ? 1.4 : 1));
+          const fare = Math.round((8 + (dist / 1000 / (this.tripScale || 1)) * 1.15) * this.busDef.fare * (this.road.def.limit >= 80 ? 1.15 : 1));
           g.pax.push({ dest, fare }); g.boarded++;
           if (career) { g.fares += fare; this.store.d.money += fare; this.audio.cash(); this.ui.ticket(fare, stops[dest].name); }
           this.walkIn(person); bd.t = 0.45;
@@ -523,6 +603,60 @@ export class Game {
     out.set(this.doorSide * (d.wid / 2 + 0.5), 0.15, d.len / 2 - 1.3);
     return this.bus.localToWorld(out);
   }
+  // highway food plaza: stop anywhere inside with the doors open for the break; refuel at the pumps
+  plazaStep(dt, career) {
+    const g = this.g, b = this.b, road = this.road, fs = road.fwdSign;
+    const d = fs * b.lat - road.H;
+    for (const P of this.world.plazas) {
+      const ds = b.s - P.s;
+      if (P.passed) continue;
+      if (P.tip === 0 && ds > -PLZ.half - 2200 && ds < -PLZ.half - 300) { P.tip = 1; this.toast(`🍽⛽ Mandatory halt in 2 km: ${P.name} — food break + refuel`, 5); }
+      if (P.tip < 2 && ds > -PLZ.half - 300 && ds < -PLZ.gate1) { P.tip = 2; this.toast(`Turn ${this.lht ? 'left' : 'right'} into ${P.name}: refuel at the pumps, then park and open the doors for a ${PLZ.break} s break`, 5); }
+      const inside = ds > -PLZ.half + 2 && ds < PLZ.half - 2 && d > P.front + 1.5;
+      if (inside) {
+        const still = Math.abs(b.v) < 0.3;
+        // fuel
+        if (still && ds > P.pump.s0 - P.s && ds < P.pump.s1 - P.s && d > P.pump.d0 && d < P.pump.d1 && b.fuel < 0.999) {
+          const add = Math.min(1 - b.fuel, dt * 0.12);
+          b.fuel += add; g.outFuel = false;
+          if (career) { const cost = add * 22000; this.store.d.money -= cost; g.fuelCost += cost; }
+          g.refuel = 0.3;
+        }
+        if (b.fuel >= 0.9 && !P.fuelled) { P.fuelled = true; this.toast('⛽ Tank full', 1.5); }
+        // break
+        if (still && b.doors && !P.done) {
+          if (P.brk === 0) {
+            const n = Math.min(g.pax.length, 8);
+            for (let k = 0; k < n; k++) setTimeout(() => this.walkTo(P.diner, false), k * 350);
+            this.toast(`Passengers off for ${this.cfg.country.autos ? 'chai and snacks' : 'a meal'} — ${PLZ.break} s break`, 3);
+            this.audio.air();
+          }
+          P.brk += dt;
+          if (P.brk >= PLZ.break) {
+            P.done = true;
+            const n = Math.min(g.pax.length, 8);
+            for (let k = 0; k < n; k++) setTimeout(() => this.walkTo(P.diner, true), k * 350);
+            g.comfort = Math.min(100, g.comfort + 8);
+            this.toast('✅ Break over — everyone is back on board. Close the doors and drive on.', 3.5, 'good');
+          }
+        }
+      }
+      if (ds > PLZ.half + 30) {
+        P.passed = true;
+        if (P.mandatory && !P.done) {
+          g.comfort = Math.max(0, g.comfort - 15);
+          if (career) { g.fines += 1500; this.money(-1500, `Skipped the mandatory break at ${P.name}!`); } else this.toast(`Skipped the break at ${P.name} — passengers are unhappy`, 3, 'bad');
+        } else if (P.mandatory && !P.fuelled && b.fuel < 0.6) this.toast('Fuel not topped up at the plaza — watch the gauge', 3, 'bad');
+      }
+    }
+  }
+  // a walker between the bus door and a point (dir false: door -> point, true: point -> door)
+  walkTo(pt, back) {
+    const R = Math.random, p = buildPerson(R), door = this.doorWorld(new THREE.Vector3());
+    const to = pt.clone().add(new THREE.Vector3((R() - 0.5) * 6, 0, (R() - 0.5) * 2));
+    if (back) { p.position.copy(to); this.scene.add(p); this.people.push({ m: p, to: door, t: 0, mode: 'in', tmax: 14 }); }
+    else { p.position.copy(door); this.scene.add(p); this.people.push({ m: p, to, t: 0, mode: 'out', tmax: 14 }); }
+  }
   walkIn(person) { this.people.push({ m: person, to: this.doorWorld(new THREE.Vector3()), t: 0, mode: 'in' }); }
   walkOut(st) {
     const R = Math.random;
@@ -545,7 +679,7 @@ export class Game {
       const prev = st.best[this.route.id] || 0; if (stars > prev) st.best[this.route.id] = stars;
       if (!st.driverRoutes.includes(this.route.id)) st.driverRoutes.push(this.route.id);
     }
-    st.stats.km += Math.max(0, (this.b.s - this.world.stops[0].s) / 1000);
+    st.stats.km += Math.max(0, (this.b.s - this.world.stops[0].s) / 1000 / (this.tripScale || 1));
     st.stats.pax += g.boarded; st.stats.fines += g.fines;
     st.damage = Math.round(this.b.damage);
     this.store.save();
@@ -575,6 +709,8 @@ export class Game {
     // doors
     b.doorT = clamp(b.doorT + (b.doors ? dt : -dt) * 2.5, 0, 1);
     this.door.position.copy(this.doorBase); this.door.position.x += this.doorSide * b.doorT * 0.12; this.door.position.z -= b.doorT * 0.95;
+    if (ud.intDoor) { ud.intDoor.position.copy(ud.intDoorBase); ud.intDoor.position.x += this.doorSide * b.doorT * 0.12; ud.intDoor.position.z -= b.doorT * 0.95; }
+    if (ud.gearLamps) for (const k in ud.gearLamps) ud.gearLamps[k].color.set(b.gear === k ? (k === 'R' ? 0xff3b30 : k === 'N' ? 0xffc400 : 0x30e060) : 0x2a2c30);
     // wipers
     if (b.wipers || b.wiperT % 1 > 0.02) b.wiperT += dt * 1.2;
     const wa = Math.abs(Math.sin(b.wiperT * Math.PI));
@@ -592,7 +728,7 @@ export class Game {
       tmpV.subVectors(p.to, p.m.position); tmpV.y = 0;
       const d = tmpV.length(); p.t += dt;
       if (d > 0.3) { tmpV.normalize(); p.m.position.addScaledVector(tmpV, Math.min(d, dt * 2.6)); p.m.rotation.y = Math.atan2(tmpV.x, tmpV.z); p.m.position.y = this.road.terrainH(p.m.position.x, p.m.position.z) * 0 + p.to.y + Math.abs(Math.sin(p.t * 9)) * 0.05; }
-      if ((p.mode === 'in' && (d < 0.6 || p.t > 6)) || (p.mode === 'out' && (d < 0.4 || p.t > 7))) { this.scene.remove(p.m); this.people.splice(i, 1); }
+      if ((p.mode === 'in' && (d < 0.6 || p.t > (p.tmax || 6))) || (p.mode === 'out' && (d < 0.4 || p.t > (p.tmax || 7)))) { this.scene.remove(p.m); this.people.splice(i, 1); }
     }
     // weather particles follow camera
     if (this.particles) {
@@ -635,8 +771,8 @@ export class Game {
     if (this.view === 'cockpit' || this.view === 'passenger' || this.view === 'bumper') {
       const eye = this.view === 'cockpit' ? ud.eye : this.view === 'passenger' ? ud.paxEye : tmpV2.set(0, 1.5, d.len / 2 + 0.4);
       cam.position.copy(eye).applyMatrix4(bus.matrixWorld);
-      const yawOff = ly + (this.view === 'passenger' ? (this.lht ? 0.9 : -0.9) : 0);
-      const dirL = tmpV.set(Math.sin(yawOff), (this.view === 'cockpit' ? -0.14 : -0.07) + lp, Math.cos(yawOff));
+      const yawOff = ly + (this.view === 'passenger' && d.id !== 'sleeper' ? (this.lht ? 0.9 : -0.9) : 0);
+      const dirL = tmpV.set(Math.sin(yawOff), (this.view === 'cockpit' ? -0.2 : -0.07) + lp, Math.cos(yawOff));
       dirL.applyQuaternion(bus.quaternion);
       cam.up.set(0, 1, 0).applyQuaternion(bus.quaternion);
       cam.lookAt(tmpV2.copy(cam.position).add(dirL));

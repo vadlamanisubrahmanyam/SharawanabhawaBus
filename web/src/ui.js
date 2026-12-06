@@ -3,6 +3,7 @@ import { COUNTRIES, ROAD_TYPES, BUSES, HORNS, WEATHERS, TIMES, VIEW_NAMES, DRIVE
 import { fmtMoney, clamp } from './util.js';
 import { DS } from './road.js';
 import { NavMap, MAP_STYLES, nextStyle, drawCompass, drawScale } from './map.js';
+import { Controls, shortName } from './controls.js';
 
 const $ = (sel, el = document) => el.querySelector(sel);
 const h = (html) => { const t = document.createElement('template'); t.innerHTML = html.trim(); return t.content.firstElementChild; };
@@ -24,8 +25,14 @@ export class UI {
       if (e.beta == null) return;
       const ang = (screen.orientation && screen.orientation.angle) || window.orientation || 0;
       const v = ang === 90 ? e.beta : ang === -90 || ang === 270 ? -e.beta : e.gamma;
-      this.tilt = clamp(v / 28, -1, 1);
+      this.tiltRaw = v;
+      this.tilt = clamp((v - (this.store.d.settings.tiltZero || 0)) / 28, -1, 1);
     });
+    this.ctl = new Controls(this);
+    this.joy = { x: 0, y: 0 };
+    window.addEventListener('pointermove', (e) => { this.ctl.mouse.x = e.clientX / Math.max(1, window.innerWidth); });
+    window.addEventListener('pointerup', (e) => { if (e.button === 0) this.ctl.mouse.l = false; if (e.button === 2) this.ctl.mouse.r = false; });
+    window.addEventListener('contextmenu', (e) => { if (this.hudEl && this.store.d.settings.steer === 'mouse') e.preventDefault(); });
     window.__back = () => this.back();
   }
   get country() { return COUNTRIES[this.store.d.country] || COUNTRIES.india; }
@@ -103,7 +110,7 @@ export class UI {
           <button class="card route" data-id="${r.id}">
             <div class="rt-ico">${rt.icon}</div>
             <b>${r.from} → ${r.to}</b>
-            <small>${rt.name} · ${r.stops.length} stops · ${(rt.len / 1000).toFixed(1)} km · limit ${rt.limit}</small>
+            <small>${rt.name} · ${r.stops.length} stops · ${r.km[r.km.length - 1]} km · ~${tripTime(r.km[r.km.length - 1] * (+this.store.d.settings.trip || 1), rt)} · limit ${rt.limit}</small>
             <small class="desc">${rt.desc}</small>
             <span class="stars">${stars(best)}</span>
           </button>`; }).join('')}</div></div>`);
@@ -272,10 +279,13 @@ export class UI {
       <div class="panel"><div class="hdr"><button class="back" id="bk">←</button><h3>⚙️ Settings</h3></div>
       <div class="opts">
         ${o('quality', { label: 'Graphics', v: [['low', 'Low'], ['med', 'Medium'], ['high', 'High + shadows']] })}
-        ${o('steer', { label: 'Steering', v: [['wheel', '🎡 Wheel'], ['buttons', '◀ ▶ Buttons'], ['tilt', '📱 Tilt']] })}
+        ${o('steer', { label: 'Steering', v: [['wheel', '🎡 Wheel'], ['buttons', '◀ ▶ Buttons'], ['tilt', '📱 Tilt'], ['joystick', '🕹️ Joystick'], ['slider', '↔ Slider'], ['mouse', '🖱️ Mouse']] })}
+        <div class="seg"><label>Controllers</label><div><button id="padset">🎮 Gamepad &amp; steering wheel setup</button><button id="tiltcal">📱 Calibrate tilt (hold level)</button></div></div>
+        ${o('cruise', { label: 'Cruise control', v: [['true', 'On (K)'], ['false', 'Off']] })}
         ${o('sens', { label: 'Steer sensitivity', v: [['0.6', 'Low'], ['1', 'Normal'], ['1.5', 'High']] })}
         ${o('units', { label: 'Units', v: [['kmh', 'km/h'], ['mph', 'mph']] })}
         ${o('mirrors', { label: 'Live mirrors', v: [['true', 'On'], ['false', 'Off']] })}
+        ${o('trip', { label: 'Trip length', v: [['1', '📏 Real km'], ['0.5', '½'], ['0.25', '¼'], ['0.1', '⚡ Quick']] })}
         ${o('density', { label: 'Career traffic', v: [['low', 'Light'], ['med', 'Normal'], ['high', 'Heavy']] })}
         ${o('drive', { label: 'Driving side', v: [['auto', 'By country'], ['left', 'Keep left'], ['right', 'Keep right']] })}
         ${o('volume', { label: 'Volume', v: [['0', 'Mute'], ['0.4', 'Low'], ['0.8', 'Normal'], ['1.2', 'Loud']] })}
@@ -295,6 +305,8 @@ export class UI {
     });
     $('#bk', el).onclick = () => { this.click(); if (fromPause) { this.hud0(); this.game.paused = true; this.togglePause(true); } else this.menu(); };
     $('#reset', el).onclick = () => { if (confirm('Reset all money, buses and progress?')) { this.store.reset(); this.menu(); } };
+    $('#padset', el).onclick = () => { this.click(); this.padSetup(fromPause); };
+    $('#tiltcal', el).onclick = () => { this.click(); if (this.tiltRaw == null) { this.toast('No tilt sensor on this device', 1.6, 'bad'); return; } s.tiltZero = this.tiltRaw; this.store.save(); this.toast('Tilt centred', 1.2, 'good'); };
     if (fromPause) $('#reset', el).remove();
   }
 
@@ -306,7 +318,10 @@ export class UI {
         <p><b>Earn:</b> each ticket pays a fare. Arriving on time at a stop pays a bonus. A smooth ride (no harsh braking, no fast cornering, no crashes) gives more ★ and a bigger trip bonus.</p>
         <p><b>Lose:</b> speed-camera fines, collision fines, breaking toll barriers, wrong-side driving, missing stops, hitting animals. Refuel ⛽ by stopping at the fuel station forecourt.</p>
         <p><b>Touch:</b> turn the steering wheel (tap its centre to sound the horn) · right pedal = accelerate · left pedal = brake · D/N/R gear · drag the screen to look around · 🎥 to change view.</p>
-        <p><b>Keyboard:</b> ↑/W accelerate · ↓/S brake · ←→/A D steer · Space handbrake · H horn · O doors · C / V camera · M map · Q / E indicators · Z hazard · L headlights · I wipers · R reverse · N neutral · P / Esc pause.</p>
+        <p><b>Keyboard:</b> ↑/W accelerate · ↓/S brake · ←→/A D steer · Space handbrake · H horn · O doors · C / V camera · M map · Q / E indicators · Z hazard · L headlights · I wipers · R reverse · N neutral · K cruise control (+ / − to change the set speed) · P / Esc pause.</p>
+        <p><b>Gamepad:</b> left stick steer · RT accelerate · LT brake · right stick look · A doors · B handbrake · X horn · Y camera · LB / RB indicators · D-pad ↑ lights, ↓ wipers, ← / → gear down / up · L3 hazard · R3 cruise · Start pause · Back map.</p>
+        <p><b>Steering wheel &amp; pedals:</b> plug in, then Settings → 🎮 setup to learn the wheel, accelerator and brake (any USB / Bluetooth wheel the browser sees). <b>Mouse:</b> choose 🖱️ Mouse steering — move left / right to steer, hold the left button to accelerate, right button to brake. <b>Touch:</b> wheel, buttons, joystick (up = accelerate, down = brake), slider or tilt — pick in Settings.</p>
+        <p><b>Long routes:</b> a mandatory 🍽⛽ food and fuel halt — pull into the highway plaza, refuel at the pumps, park and open the doors for the break. Skipping it costs a fine and passenger comfort.</p>
         <p><b>India tips:</b> honk at cows and they move · slow down for speed breakers · toll plazas open when you roll in below 20 km/h · drive on the LEFT.</p>
       </div></div>`);
   }
@@ -324,6 +339,7 @@ export class UI {
         <div class="pill" id="pax"></div>
         <div class="pill" id="comfort"></div>
         <div class="pill wide" id="next"></div>
+        <div class="pill wide" id="brk" style="display:none"></div>
         <div class="limit" id="limit"></div>
       </div>
       <div id="mapbox"><canvas id="map" width="300" height="300"></canvas>
@@ -345,6 +361,7 @@ export class UI {
         <button class="ib door" id="door">🚪</button>
         <button class="ib" id="hb">Ⓟ</button>
         <button class="ib horn" id="horn">📯</button>
+        <button class="ib cc" id="cc" title="Cruise control (K)">🅲</button>
         <div class="pedal brake" id="brake"><span>BRAKE</span></div>
         <div class="pedal gas" id="gas"><span>ACCEL</span></div>
       </div>
@@ -362,8 +379,21 @@ export class UI {
     } else if (s.steer === 'buttons') {
       steerbox.innerHTML = '<div class="sbtns"><div class="pedal sb" id="sl">◀</div><div class="pedal sb" id="sr">▶</div></div>';
       this.hold($('#sl', el), (v) => (this.btnL = v)); this.hold($('#sr', el), (v) => (this.btnR = v));
+    } else if (s.steer === 'joystick') {
+      steerbox.innerHTML = '<div class="joy" id="joy"><div class="knob"></div><small>⬆ accel · ⬇ brake</small></div>';
+      this.wireStick($('#joy', el), true);
+    } else if (s.steer === 'slider') {
+      steerbox.innerHTML = '<div class="sld" id="sld"><div class="knob"></div><small>slide to steer</small></div>';
+      this.wireStick($('#sld', el), false);
+    } else if (s.steer === 'mouse') {
+      steerbox.innerHTML = '<div class="mousehint">🖱️ move to steer · hold <b>left</b> = accelerate · <b>right</b> = brake</div>';
     } else {
-      steerbox.innerHTML = '<div class="tiltind"><div id="tiltbar"></div><small>Tilt to steer</small></div>';
+      steerbox.innerHTML = '<div class="tiltind"><div id="tiltbar"></div><small>Tilt to steer</small><button id="tz" title="Centre tilt">⟲</button></div>';
+      $('#tz', el).addEventListener('pointerdown', (e) => { e.preventDefault(); this.store.d.settings.tiltZero = this.tiltRaw || 0; this.store.save(); this.toast('Tilt centred', 1, 'good'); });
+    }
+    if (s.steer === 'mouse') {
+      const cvm = document.getElementById('c');
+      el.addEventListener('pointerdown', (e) => { if (e.pointerType !== 'mouse' || (e.target !== cvm && e.target !== el)) return; if (e.button === 0) this.ctl.mouse.l = true; if (e.button === 2) this.ctl.mouse.r = true; });
     }
     this.hold($('#gas', el), (v) => (this.gas = v));
     this.hold($('#brake', el), (v) => (this.brk = v));
@@ -379,11 +409,13 @@ export class UI {
     tap('#haz', () => { g.b.hazard = !g.b.hazard; });
     tap('#wip', () => (g.b.wipers = !g.b.wipers));
     tap('#door', () => this.doors());
+    tap('#cc', () => this.ctl.toggleCruise());
+    this.ctl.cruise.on = false;
     for (const gr of ['R', 'N', 'D']) tap('#g' + gr, () => this.gear(gr));
     // look-around drag on empty screen
     const cv = document.getElementById('c');
     let drag = null;
-    this._down = (e) => { if (e.target !== cv && e.target !== el) return; drag = { x: e.clientX, y: e.clientY, id: e.pointerId }; };
+    this._down = (e) => { if (e.target !== cv && e.target !== el) return; if (s.steer === 'mouse' && e.pointerType === 'mouse') return; drag = { x: e.clientX, y: e.clientY, id: e.pointerId }; };
     this._move = (e) => { if (!drag || e.pointerId !== drag.id) return; this.look.yaw = clamp(this.look.yaw - (e.clientX - drag.x) * 0.006, -2.8, 2.8); this.look.pitch = clamp(this.look.pitch - (e.clientY - drag.y) * 0.003, -0.5, 0.4); drag.x = e.clientX; drag.y = e.clientY; };
     this._up = (e) => { if (drag && e.pointerId === drag.id) drag = null; };
     el.addEventListener('pointerdown', this._down); window.addEventListener('pointermove', this._move); window.addEventListener('pointerup', this._up);
@@ -425,6 +457,85 @@ export class UI {
     const up = () => { set(false); el.classList.remove('down'); };
     el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up); el.addEventListener('lostpointercapture', up);
   }
+  // on-screen joystick (2-axis) or slider (horizontal only); both spring back to centre when released
+  wireStick(box, twoAxis) {
+    const knob = box.querySelector('.knob'); let id = null;
+    const set = (e) => {
+      const r = box.getBoundingClientRect();
+      const x = clamp((e.clientX - (r.left + r.width / 2)) / (r.width / 2 - 20), -1, 1);
+      const y = twoAxis ? clamp((e.clientY - (r.top + r.height / 2)) / (r.height / 2 - 20), -1, 1) : 0;
+      this.joy.x = x; this.joy.y = y;
+      knob.style.transform = `translate(calc(-50% + ${x * (r.width / 2 - 20)}px), calc(-50% + ${y * (r.height / 2 - 20)}px))`;
+    };
+    box.addEventListener('pointerdown', (e) => { e.preventDefault(); this.audio.init(); id = e.pointerId; box.setPointerCapture(id); set(e); });
+    box.addEventListener('pointermove', (e) => { if (e.pointerId === id) set(e); });
+    const up = () => { id = null; this.joy.x = 0; this.joy.y = 0; knob.style.transform = 'translate(-50%,-50%)'; };
+    box.addEventListener('pointerup', up); box.addEventListener('pointercancel', up); box.addEventListener('lostpointercapture', up);
+  }
+
+  // ------------------------------------------------------------ controller / wheel setup
+  padSetup(fromPause) {
+    const s = this.store.d.settings;
+    const el = this.screen(`
+      <div class="panel"><div class="hdr"><button class="back" id="bk">←</button><h3>🎮 Controllers &amp; steering wheel</h3></div>
+      <p class="hint">Connect a gamepad or a USB / Bluetooth steering wheel and press any button on it so the browser can see it.</p>
+      <div id="pads" class="pads"></div>
+      <div class="padlearn">
+        <h4>Steering wheel &amp; pedals</h4>
+        <p class="hint">Gamepads work without setup. For a wheel, teach the game which axis is which:</p>
+        <div class="seg"><div>
+          <button data-learn="steer">🎡 Learn steering (turn fully left &amp; right)</button>
+          <button data-learn="thr">🦶 Learn accelerator (press fully)</button>
+          <button data-learn="brk">🦶 Learn brake (press fully)</button>
+        </div></div>
+        <div class="seg"><label>Wheel rotation</label><div>${[270, 540, 900].map((r) => `<button data-rot="${r}" class="${(s.padMap?.rot || 900) === r ? 'on' : ''}">${r}°</button>`).join('')}</div></div>
+        <div class="seg"><div><button id="inv">⇄ Invert steering</button><button id="clr" class="danger">Clear wheel mapping</button></div></div>
+        <div id="learnmsg" class="hint"></div><div id="mapinfo" class="hint"></div>
+      </div></div>`);
+    let learning = null, raf = 0;
+    const pads = () => this.ctl.pads();
+    const info = () => { const m = s.padMap; $('#mapinfo', el).textContent = m ? `Wheel mapping for “${shortName(m.id)}”: steering axis ${m.steer?.axis ?? '–'}${m.steer?.inv ? ' (inverted)' : ''}, accelerator axis ${m.thr?.axis ?? '–'}, brake axis ${m.brk?.axis ?? '–'}, ${m.rot || 900}°` : 'No wheel mapping yet.'; };
+    info();
+    const draw = () => {
+      if (!el.isConnected) return;
+      const list = pads();
+      $('#pads', el).innerHTML = list.length ? list.map((p) => `<div class="pad"><b>${esc(shortName(p.id))}</b> <small>${p.mapping === 'standard' ? 'standard layout ✓' : 'custom layout'}</small>
+        <div class="axes">${p.axes.map((a, i) => `<span title="axis ${i}">${i}<i style="--v:${(a + 1) * 50}%"></i></span>`).join('')}</div>
+        <div class="btns">${p.buttons.map((b, i) => `<em class="${b.pressed ? 'on' : ''}">${i}</em>`).join('')}</div></div>`).join('') : '<p class="hint">No controller detected yet — press a button on it.</p>';
+      if (learning) {
+        const p = list.find((q) => q.id === learning.id);
+        if (p) p.axes.forEach((a, i) => { const r = learning.rng[i] ||= { min: a, max: a }; r.min = Math.min(r.min, a); r.max = Math.max(r.max, a); });
+        const left = Math.max(0, learning.until - performance.now());
+        $('#learnmsg', el).textContent = `${learning.what === 'steer' ? 'Turn the wheel fully left and right' : 'Press the pedal all the way down and release'}… ${Math.ceil(left / 1000)} s`;
+        if (!left) finish();
+      }
+      raf = requestAnimationFrame(draw);
+    };
+    const finish = () => {
+      const L = learning; learning = null;
+      const used = new Set([s.padMap?.steer?.axis, s.padMap?.thr?.axis, s.padMap?.brk?.axis].filter((v) => v != null));
+      let best = -1, span = 0;
+      L.rng.forEach((r, i) => { if (!r || (used.has(i) && !(s.padMap && s.padMap[L.what]?.axis === i))) return; const d = r.max - r.min; if (d > span) { span = d; best = i; } });
+      if (best < 0 || span < 0.3) { $('#learnmsg', el).textContent = 'No movement detected — try again.'; return; }
+      const m = s.padMap && s.padMap.id === L.id ? s.padMap : { id: L.id, rot: 900 };
+      const r = L.rng[best], base = L.base[best];
+      if (L.what === 'steer') m.steer = { axis: best, min: r.min, max: r.max, centre: base, inv: m.steer?.inv || false };
+      else m[L.what] = { axis: best, rest: base, full: Math.abs(r.max - base) > Math.abs(r.min - base) ? r.max : r.min };
+      s.padMap = m; this.store.save(); info();
+      $('#learnmsg', el).textContent = `✓ ${L.what === 'steer' ? 'Steering' : L.what === 'thr' ? 'Accelerator' : 'Brake'} set to axis ${best}.`;
+    };
+    el.querySelectorAll('[data-learn]').forEach((b) => b.onclick = () => {
+      this.click(); const p = pads()[0];
+      if (!p) { this.toast('Connect the wheel and press a button on it first', 2, 'bad'); return; }
+      learning = { what: b.dataset.learn, id: p.id, base: [...p.axes], rng: [], until: performance.now() + 4000 };
+    });
+    el.querySelectorAll('[data-rot]').forEach((b) => b.onclick = () => { this.click(); if (!s.padMap) { this.toast('Learn the steering first', 1.5, 'bad'); return; } s.padMap.rot = +b.dataset.rot; this.store.save(); info(); b.parentElement.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b)); });
+    $('#inv', el).onclick = () => { this.click(); if (s.padMap?.steer) { s.padMap.steer.inv = !s.padMap.steer.inv; this.store.save(); info(); } };
+    $('#clr', el).onclick = () => { this.click(); s.padMap = null; this.store.save(); info(); };
+    $('#bk', el).onclick = () => { cancelAnimationFrame(raf); this.click(); this.settings(fromPause); };
+    draw();
+  }
+
   wireWheel(w) {
     let last = null, moved = 0;
     const ang = (e) => { const r = w.getBoundingClientRect(); return Math.atan2(e.clientY - (r.top + r.height / 2), e.clientX - (r.left + r.width / 2)) * 180 / Math.PI; };
@@ -494,13 +605,24 @@ export class UI {
       steer += this.tilt * s.sens;
       const tb = $('#tiltbar', this.hudEl); if (tb) tb.style.left = (50 + this.tilt * 45) + '%';
     }
+    if (s.steer === 'joystick' || s.steer === 'slider') steer += this.joy.x * s.sens;
+    // game controller / steering wheel / mouse
+    const pad = this.ctl.poll(dt);
+    if (pad.wheel || Math.abs(pad.steer) > 0.001) steer = pad.wheel ? pad.steer : steer + pad.steer * s.sens;
+    if (pad.lookX || pad.lookY) { this.look.yaw = clamp(this.look.yaw - pad.lookX * dt * 2.2, -2.8, 2.8); this.look.pitch = clamp(this.look.pitch - pad.lookY * dt * 1.2, -0.5, 0.4); }
+    this.hudEl.classList.toggle('padmode', pad.active && s.steer !== 'mouse');
     const inp = this.input;
     inp.steer = clamp(steer, -1, 1);
+    const joyT = s.steer === 'joystick' ? Math.max(0, -this.joy.y) : 0, joyB = s.steer === 'joystick' ? Math.max(0, this.joy.y) : 0;
     const wantT = this.gas || k.ArrowUp || k.KeyW ? 1 : 0, wantB = this.brk || k.ArrowDown || k.KeyS ? 1 : 0;
-    inp.throttle = wantT ? Math.min(1, inp.throttle + dt * 1.8) : Math.max(0, inp.throttle - dt * 4);
-    inp.brake = wantB ? Math.min(1, inp.brake + dt * 3) : 0;
-    inp.handbrake = !!(this.hbBtn || k.Space);
-    inp.horn = !!(this.hornBtn || k.KeyH || this.wheelHorn);
+    this.thrRamp = wantT ? Math.min(1, (this.thrRamp || 0) + dt * 1.8) : Math.max(0, (this.thrRamp || 0) - dt * 4);
+    const driverThr = Math.max(this.thrRamp, pad.thr, joyT > 0.15 ? joyT : 0);
+    inp.throttle = driverThr;
+    inp.brake = Math.max(wantB ? Math.min(1, inp.brake + dt * 3) : 0, pad.brk, joyB > 0.15 ? joyB : 0);
+    inp.handbrake = !!(this.hbBtn || k.Space || pad.hb);
+    inp.horn = !!(this.hornBtn || k.KeyH || this.wheelHorn || pad.horn);
+    this.ctl.cruiseStep(dt, inp, b, driverThr, inp.brake);
+    const ccb = $('#cc', this.hudEl); if (ccb) ccb.classList.toggle('on', this.ctl.cruise.on);
     if (!this.dragging() && (game.view === 'cockpit' || game.view === 'passenger') && Math.abs(b.v) > 3) { this.look.yaw *= Math.max(0, 1 - dt * 1.2); this.look.pitch *= Math.max(0, 1 - dt * 1.2); }
     // ---- speedometer every frame ----
     this.drawSpeedo(b, game);
@@ -521,6 +643,15 @@ export class UI {
       const action = Math.abs(stp.s - b.s) < 11 ? (done ? (b.doors ? ' · 🚪 tap to close doors' : ' · ✅ doors closed — drive on') : b.doors ? ' · boarding…' : ' · 🚪 tap to open doors') : '';
       $('#next', E).innerHTML = `🚏 ${esc(stp.name)} · ${dist < 1000 ? Math.round(dist) + ' m' : (dist / 1000).toFixed(1) + ' km'}${due}${action}`;
     } else $('#next', E).textContent = '🏁 Route complete';
+    // mandatory food + fuel halt
+    const P = game.world.plazas.find((q) => !q.passed && q.mandatory), bk = $('#brk', E);
+    if (P && P.s - b.s < 10000) {
+      const ds = P.s - b.s, near = Math.abs(ds) < 70;
+      const fuelTxt = P.fuelled ? '⛽ ✔' : `⛽ ${Math.round(b.fuel * 100)}%`;
+      const brkTxt = P.done ? '🍽 ✔' : near && P.brk > 0 ? `🍽 ${Math.ceil(20 - P.brk)} s` : '🍽 break';
+      bk.innerHTML = near ? `${esc(P.name)} · ${brkTxt} · ${fuelTxt}${!P.done && !b.doors && Math.abs(b.v) < 0.3 ? ' · 🚪 open doors' : ''}` : `🍽⛽ Halt: ${esc(P.name)} · ${ds < 1000 ? Math.round(ds) + ' m' : (ds / 1000).toFixed(1) + ' km'}`;
+      bk.style.display = '';
+    } else bk.style.display = 'none';
     const lim = game.road.def.limit;
     $('#limit', E).textContent = s.units === 'mph' ? Math.round(lim * 0.621) : lim;
     $('#limit', E).classList.toggle('over', Math.abs(b.v) * 3.6 > lim * 1.05);
@@ -563,6 +694,7 @@ export class UI {
     if (blink && (b.ind === 1 || b.hazard)) { g.fillStyle = '#76ff03'; g.font = 'bold 22px sans-serif'; g.fillText('◀', cx - 44, cy - 40); }
     if (blink && (b.ind === 2 || b.hazard)) { g.fillStyle = '#76ff03'; g.font = 'bold 22px sans-serif'; g.fillText('▶', cx + 44, cy - 40); }
     if (b.lights) { g.fillStyle = '#40c4ff'; g.font = '16px sans-serif'; g.fillText('◉', cx, cy - 46); }
+    if (this.ctl.cruise.on) { g.fillStyle = '#69f0ae'; g.font = 'bold 15px sans-serif'; g.fillText('CC ' + Math.round(this.ctl.cruise.set * (mph ? 0.621 : 1)), cx, cy - 24); }
   }
 
   drawMap(game) {
@@ -625,7 +757,7 @@ export class UI {
     const pts = new Map(); let pinch = 0;
     const zoomAt = (f, sx, sy) => {
       const w = cv.clientWidth, hh = cv.clientHeight;
-      const ns = clamp(view.sc * f, 0.03, 6);
+      const ns = clamp(view.sc * f, 0.0012, 6);
       // keep the point under the cursor fixed (screen x grows to the east = -x, y to the south = -z)
       const wx = view.cx - (sx - w / 2) / view.sc, wz = view.cz - (sy - hh / 2) / view.sc;
       view.sc = ns; view.cx = wx + (sx - w / 2) / ns; view.cz = wz + (sy - hh / 2) / ns; draw();
@@ -725,6 +857,9 @@ export class UI {
         case 'KeyR': this.gear(g.b.gear === 'R' ? 'D' : 'R'); break;
         case 'KeyN': this.gear(g.b.gear === 'N' ? 'D' : 'N'); break;
         case 'KeyM': if (this.closeMap) this.closeMap(); else this.openMap(); break;
+        case 'KeyK': this.ctl.toggleCruise(); break;
+        case 'Equal': case 'NumpadAdd': this.ctl.adjustCruise(5); break;
+        case 'Minus': case 'NumpadSubtract': this.ctl.adjustCruise(-5); break;
         case 'KeyP': case 'Escape': if (this.closeMap) this.closeMap(); else this.togglePause(); break;
       }
       if (e.code.startsWith('Arrow') || e.code === 'Space') e.preventDefault();
@@ -737,3 +872,9 @@ export class UI {
 function esc(s) { return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]); }
 function stars(v) { v = Math.max(0, Math.min(5, v)); let s = ''; for (let i = 1; i <= 5; i++) s += v >= i ? '★' : v >= i - 0.5 ? '⯪' : '☆'; return `<span class="st">${s}</span>`; }
 function fmtT(t) { t = Math.max(0, Math.round(t)); return Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0'); }
+
+function tripTime(km, rt) {
+  const avg = rt.limit * (['ghat', 'snow', 'village', 'city'].some((k) => rt.name.toLowerCase().includes(k === 'ghat' ? 'mountain' : k === 'snow' ? 'snow' : k)) ? 0.5 : 0.72);
+  const m = Math.round((km / avg) * 60 + 2);
+  return m < 60 ? m + ' min' : Math.floor(m / 60) + ' h ' + (m % 60) + ' min';
+}

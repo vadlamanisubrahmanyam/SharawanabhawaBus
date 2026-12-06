@@ -1,6 +1,7 @@
 // Procedural low-poly models: buses (exterior + driver cockpit + saloon), traffic, animals, people.
 import * as THREE from 'three';
 import { buildBusExterior, addShadow, addGlows } from './vehicles.js';
+import { buildBusInterior } from './interior.js';
 export { buildVehicle, axles } from './vehicles.js';
 
 const lam = (c, o = {}) => new THREE.MeshLambertMaterial({ color: c, ...o });
@@ -48,81 +49,17 @@ export function buildBus(def, liv, opts) {
   root.userData.tailMat = X.lamps.tail; root.userData.headMat = X.lamps.head; root.userData.indMat = [X.lamps.indL, X.lamps.indR]; // [left(+x), right(-x)]
   root.userData.glows = addGlows(ext, X.heads, X.tails, false);
 
-  // ---------- interior ----------
-  const floorY = 0.95, winBot = CLEAR + bh * (def.decks === 2 ? 0.64 : 0.48), winTop = CLEAR + bh * 0.89;
-  const intMat = lam(0xd8d2c4, { side: THREE.DoubleSide }), darkMat = lam(0x2a2a2e, { side: THREE.DoubleSide });
-  const floor = box(W - 0.1, 0.05, L - 0.1, lam(0x55504a)); floor.position.y = floorY; int.add(floor);
-  const ceilY = def.decks === 2 ? CLEAR + bh * 0.5 : Hh - 0.12;
-  const ceil = box(W - 0.1, 0.05, L - 0.1, intMat); ceil.position.y = ceilY + (def.decks === 2 ? 0 : 0); int.add(ceil);
-  const wb = def.decks === 2 ? CLEAR + bh * 0.22 : winBot; // lower-deck window bottom for DD
-  const wt = def.decks === 2 ? ceilY - 0.05 : winTop;
-  for (const s of [1, -1]) {
-    const low = box(0.06, wb - floorY, L - 0.2, intMat); low.position.set(s * (W / 2 - 0.05), (wb + floorY) / 2, 0); int.add(low);
-    const up = box(0.06, ceilY - wt + 0.05, L - 0.2, intMat); up.position.set(s * (W / 2 - 0.05), (ceilY + wt) / 2, 0); int.add(up);
-    const n = Math.round(L / 1.25);
-    for (let i = 0; i <= n; i++) {
-      const p = box(0.08, wt - wb, 0.12, darkMat); p.position.set(s * (W / 2 - 0.05), (wt + wb) / 2, -L / 2 + i * (L / n)); int.add(p);
-    }
-  }
-  const rear = box(W - 0.1, ceilY - floorY, 0.06, intMat); rear.position.set(0, (ceilY + floorY) / 2, -L / 2 + 0.06); int.add(rear);
-  // windshield frame
-  const wsBot = 1.55, front = L / 2 - 0.05;
-  const dash = box(W - 0.1, 0.42, 0.9, lam(0x1e1f22)); dash.position.set(0, wsBot - 0.21, front - 0.45); int.add(dash);
-  for (const s of [1, -1]) { const ap = box(0.14, ceilY - wsBot, 0.14, darkMat); ap.position.set(s * (W / 2 - 0.07), (ceilY + wsBot) / 2, front); int.add(ap); }
-  const hdr = box(W, 0.26, 0.1, darkMat); hdr.position.set(0, ceilY - 0.13, front); int.add(hdr);
-  const midBar = box(0.06, ceilY - wsBot, 0.06, darkMat); midBar.position.set(0, (ceilY + wsBot) / 2, front); int.add(midBar);
-  // gauges
+  // ---------- interior (interior.js) ----------
   const dashTex = dashTexture();
-  const drvX = (lht ? -1 : 1) * (W / 2 - 0.62);
-  const gp = new THREE.Mesh(new THREE.PlaneGeometry(0.75, 0.24), new THREE.MeshBasicMaterial({ map: dashTex }));
-  gp.position.set(drvX, wsBot + 0.005, front - 0.72); gp.rotation.x = -Math.PI / 2 + 0.55; int.add(gp);
   root.userData.dashTex = dashTex;
-  // steering wheel
-  const sw = new THREE.Group();
-  const rim = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.025, 8, 28), lam(0x111111)); sw.add(rim);
-  for (let k = 0; k < 3; k++) { const sp = box(0.24, 0.03, 0.02, lam(0x333333)); sp.position.x = 0; sp.rotation.z = k * Math.PI * 2 / 3 + Math.PI / 2; sp.translateX(0.11); sw.add(sp); }
-  const hubc = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.05, 12), lam(0x222222)); hubc.rotation.x = Math.PI / 2; sw.add(hubc);
-  const swTilt = new THREE.Group(); swTilt.add(sw); swTilt.position.set(drvX, 1.55, front - 1.05); swTilt.rotation.x = -0.95; int.add(swTilt);
-  const col = box(0.08, 0.08, 0.6, lam(0x222222)); col.position.set(drvX, 1.38, front - 0.85); col.rotation.x = -0.6; int.add(col);
-  root.userData.steer = sw;
-  const seat = box(0.55, 0.12, 0.55, lam(0x553322)); seat.position.set(drvX, 1.38, front - 1.75); int.add(seat);
-  // wipers
-  root.userData.wipers = [];
-  for (const s of [-1, 1]) {
-    const piv = new THREE.Group(); piv.position.set(s * W * 0.25, wsBot + 0.02, front - 0.02);
-    const arm = box(0.03, 0.85, 0.02, lam(0x111111)); arm.position.y = 0.42; piv.add(arm); piv.rotation.z = -1.35; int.add(piv);
-    root.userData.wipers.push(piv);
-  }
-  // garland across windshield (Indian touch)
-  if (opts.garland) {
-    const gm = lam(0xff8c00), gm2 = lam(0xffd400);
-    for (let k = 0; k <= 16; k++) {
-      const x = -W / 2 + 0.2 + k * ((W - 0.4) / 16), sag = Math.sin((k / 16) * Math.PI) * 0.18;
-      const b = new THREE.Mesh(new THREE.SphereGeometry(0.022, 6, 5), k % 2 ? gm : gm2); b.position.set(x, ceilY - 0.3 - sag, front - 0.12); int.add(b);
-    }
-  }
-  // passenger seats (instanced)
-  const rows = Math.max(3, Math.floor((L - 4) / 0.85));
-  const seatGeo = new THREE.BoxGeometry(0.44, 0.1, 0.42), backGeo = new THREE.BoxGeometry(0.44, 0.6, 0.08);
-  const seatColor = def.id === 'luxury' ? 0x2a3b55 : def.id === 'sleeper' ? 0x5a3a2a : 0x8a2d2d;
-  const sCount = rows * 4;
-  const si = new THREE.InstancedMesh(seatGeo, lam(seatColor), sCount), bi = new THREE.InstancedMesh(backGeo, lam(seatColor), sCount);
-  const m4 = new THREE.Matrix4(); let k = 0;
-  for (let r = 0; r < rows; r++) {
-    const z = front - 2.6 - r * 0.85; if (z < -L / 2 + 0.6) break;
-    for (const x of [-W / 2 + 0.35, -W / 2 + 0.8, W / 2 - 0.8, W / 2 - 0.35]) {
-      m4.makeTranslation(x, floorY + 0.45, z); si.setMatrixAt(k, m4);
-      m4.makeTranslation(x, floorY + 0.8, z - 0.22); bi.setMatrixAt(k, m4); k++;
-    }
-  }
-  si.count = bi.count = k; int.add(si, bi);
-  // handrail
-  for (const s of [1, -1]) { const hr = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, L - 2.5, 6), lam(0xcccccc)); hr.rotation.x = Math.PI / 2; hr.position.set(s * 0.45, ceilY - 0.25, -0.8); int.add(hr); }
-  const lightPanel = box(0.3, 0.02, L - 2, new THREE.MeshBasicMaterial({ color: 0xeeeedd })); lightPanel.position.set(0, ceilY - 0.04, -0.5); int.add(lightPanel);
+  const I = buildBusInterior(def, liv, { lht, india: !!opts.garland, garland: opts.garland, night: opts.night, dashTex, mirrorPos: X.mirrorPos });
+  int.add(I.group);
+  root.userData.steer = I.steer; root.userData.wipers = I.wipers; root.userData.gearLamps = I.gearLamps;
+  root.userData.intDoor = I.door; root.userData.intDoorBase = I.door.position.clone();
   int.visible = false;
   root.userData.ext = ext; root.userData.int = int;
-  root.userData.eye = new THREE.Vector3(drvX, 2.28, front - 1.6);
-  root.userData.paxEye = new THREE.Vector3((lht ? 1 : -1) * (W / 2 - 0.4), 2.05, -L * 0.15);
+  root.userData.eye = I.eye;
+  root.userData.paxEye = I.paxEye;
   root.userData.mirrorPos = X.mirrorPos;
   return root;
 }
