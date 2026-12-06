@@ -116,11 +116,12 @@ export function buildScenery(scene, road, ctx) {
     for (let k = 0; k < n; k++) {
       let ts = total * ((k + 0.5) / n);
       if (n === 1) ts = (out.stops[1].s + out.stops[2].s) / 2;
-      if (out.stops.some((st) => Math.abs(st.s - ts) < 400) || fuelS.some((f) => Math.abs(f - ts) < 400) || plazaS.some((f) => Math.abs(f - ts) < 600)) ts += 900;
+      if (n === 1 && !out.stops[2]) ts = (out.stops[0].s + out.stops[1].s) / 2;
+      for (let t = 0; t < 8 && (out.stops.some((st) => Math.abs(st.s - ts) < 400) || fuelS.some((f) => Math.abs(f - ts) < 400) || plazaS.some((f) => Math.abs(f - ts) < 600) || (ctx.borderS && Math.abs(ctx.borderS - ts) < 1500)); t++) ts += 900;
       out.tolls.push(buildToll(scene, road, ts));
     }
   }
-  const busy = (s, r) => out.stops.some((st) => Math.abs(st.s - s) < r) || out.tolls.some((t) => Math.abs(t.s - s) < r + 30) || fuelS.some((f) => Math.abs(f - s) < r) || plazaS.some((f) => Math.abs(f - s) < r + 80);
+  const busy = (s, r) => out.stops.some((st) => Math.abs(st.s - s) < r) || out.tolls.some((t) => Math.abs(t.s - s) < r + 30) || fuelS.some((f) => Math.abs(f - s) < r) || plazaS.some((f) => Math.abs(f - s) < r + 80) || (ctx.borderS != null && Math.abs(ctx.borderS - s) < r + 450);
   // cameras / breakers / potholes: data now, visuals with their chunk
   const camStep = clamp(total / 6, 1300, 9000);
   for (let s = 600; s < total - 200; s += camStep * (0.8 + R0() * 0.5)) if (!busy(s, 150)) out.cameras.push({ s, fined: false });

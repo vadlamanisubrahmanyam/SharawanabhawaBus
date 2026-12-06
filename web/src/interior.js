@@ -2,7 +2,7 @@
 // windows, pillars and raked windscreen line up. Parts are merged per material (~20 draw calls for the whole cabin).
 import * as THREE from 'three';
 import { busLayout, shapeOf, extrudeSide, slab, Parts } from './vehicles.js';
-import { canvasTex, shade, rng } from './util.js';
+import { canvasTex, shade, rng, MOBILE } from './util.js';
 
 const std = (o) => new THREE.MeshStandardMaterial(o);
 const R90 = Math.PI / 2;
@@ -516,8 +516,9 @@ export function buildBusInterior(def, liv, opts = {}) {
   // soft cabin light so the inside never goes pitch black (stronger at night)
   const lamp = new THREE.PointLight(0xfff2dc, night ? 9 : 2.2, L * 0.9, 1.6);
   lamp.position.set(0, ceilY - 0.3, 0); group.add(lamp);
-  const lamp2 = new THREE.PointLight(0xfff2dc, night ? 4 : 1.2, 4, 1.6);
-  lamp2.position.set(drvX * 0.5, ceilE - 0.2, zf - 1.4); group.add(lamp2);
+  // every point light is evaluated for every lit pixel on screen: phones get one cabin lamp, not two
+  if (!MOBILE) { const lamp2 = new THREE.PointLight(0xfff2dc, night ? 4 : 1.2, 4, 1.6);
+    lamp2.position.set(drvX * 0.5, ceilE - 0.2, zf - 1.4); group.add(lamp2); } else lamp.intensity *= 1.4;
 
   return {
     group, steer: sw, wipers, gearLamps, door, eye,

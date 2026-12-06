@@ -6,10 +6,11 @@ import { buildBus, buildPerson, drawDash, axles } from './models.js';
 import { setVehicleQuality } from './vehicles.js';
 import { terminusSpots, TERM, termHit, termWallCross } from './terminus.js';
 import { PLZ } from './plaza.js';
+import { buildBorder, borderLayout, borderTime } from './border.js';
 import { Traffic } from './traffic.js';
-import { ROAD_TYPES, BUSES, WEATHERS, TIMES, routeKm } from './data.js';
+import { ROAD_TYPES, BUSES, WEATHERS, TIMES, routeKm, DIESEL, RESERVE, CRITICAL } from './data.js';
 import { Streamer, rebase } from './stream.js';
-import { rng, hashStr, clamp, lerp } from './util.js';
+import { rng, hashStr, clamp, lerp, MOBILE } from './util.js';
 
 const G = 9.81;
 const tmpV = new THREE.Vector3(), tmpV2 = new THREE.Vector3(), tmpQ = new THREE.Quaternion();
@@ -30,8 +31,11 @@ export class Game {
   makeRenderer() {
     const q = this.store.d.settings.quality;
     if (this.renderer) { this.renderer.dispose(); }
-    this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: q !== 'low', powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, q === 'low' ? 0.75 : q === 'high' ? 1.75 : 1.15));
+    // phones have 2-3x DPR screens and weak GPUs: no MSAA, ~CSS-pixel resolution, plus dynamic resolution in frame()
+    this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: q !== 'low' && !(MOBILE && q !== 'high'), powerPreference: 'high-performance' });
+    this.prCap = Math.min(window.devicePixelRatio || 1, MOBILE ? (q === 'low' ? 0.8 : q === 'high' ? 1.25 : 1) : (q === 'low' ? 0.75 : q === 'high' ? 1.75 : 1.15));
+    this.prScale = 1; this.ftAvg = 16;
+    this.renderer.setPixelRatio(this.prCap);
     this.renderer.shadowMap.enabled = q === 'high';
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.autoClear = false;
@@ -39,9 +43,9 @@ export class Game {
     this.renderer.toneMappingExposure = 1.25;
     this.camera = new THREE.PerspectiveCamera(62, 1, 0.1, 2400);
     // mirrors
-    const mw = q === 'low' ? 192 : 320;
+    const mw = q === 'low' || MOBILE ? 192 : 320;
     this.mirrorRT = [0, 1].map(() => new THREE.WebGLRenderTarget(mw, Math.round(mw * 0.62)));
-    this.mirrorCam = [0, 1].map(() => new THREE.PerspectiveCamera(38, 1.6, 0.5, 600));
+    this.mirrorCam = [0, 1].map(() => new THREE.PerspectiveCamera(38, 1.6, 0.5, MOBILE ? 260 : 600));
     this.overlay = new THREE.Scene();
     this.ortho = new THREE.OrthographicCamera(0, 1, 1, 0, -1, 1);
     this.mirrorQuads = this.mirrorRT.map((rt) => {
@@ -96,33 +100,44 @@ export class Game {
     const length = stopS[stopS.length - 1] + 70;
     this.tripKm = span; this.tripScale = scale;
     const road = this.road = new Road(cfg.roadType, typeDef, seed, side, length);
+    // international route: border post position (kept clear of stops)
+    let borderS = null;
+    if (route.border) {
+      borderS = 70 + route.border.km * 1000 * scale;
+      const k = stopS.findIndex((x) => x > borderS);
+      if (k > 0) borderS = clamp(borderS, stopS[k - 1] + Math.min(900, (stopS[k] - stopS[k - 1]) * 0.35), stopS[k] - Math.min(900, (stopS[k] - stopS[k - 1]) * 0.35));
+    }
+    this.borderS = borderS;
     // long routes (150 km+): a mandatory food + fuel halt at a highway plaza roughly every 250 km, kept clear of stops
     const plazaS = [];
     if (span >= 150) {
       const n = Math.max(1, Math.round(span / 250)), gap = Math.max(700, 3000 * scale);
       for (let k = 0; k < n; k++) {
         let ps = length * (k + 1) / (n + 1);
-        for (let t = 0; t < 12 && stopS.some((s) => Math.abs(s - ps) < gap); t++) ps += gap * 0.5;
+        for (let t = 0; t < 12 && (stopS.some((s) => Math.abs(s - ps) < gap) || (borderS && Math.abs(borderS - ps) < gap + 1200)); t++) ps += gap * 0.5;
         if (ps < length - 1500) plazaS.push(ps);
       }
     }
     this.plazaS = plazaS;
     road.flats = terminusSpots(road).map((s) => ({ s, half: TERM.half, depth: TERM.depth, side: road.fwdSign }))
-      .concat(plazaS.map((s) => ({ s, half: PLZ.half, depth: PLZ.depth, side: road.fwdSign })));
+      .concat(plazaS.map((s) => ({ s, half: PLZ.half, depth: PLZ.depth, side: road.fwdSign })))
+      .concat(borderS ? borderLayout(route.border.kind, true, scale, route.border.from).map((L) => ({ s: borderS + L.ds, half: 14, depth: 18, side: road.fwdSign })) : []);
     road.buildStatic(this.scene);
     // fuel: one station mid-route on short trips, one roughly every 90 km on long ones
     const fuelS = [];
-    const nf = Math.max(1, Math.round(length / 90000));
+    const nf = Math.max(1, Math.round(span / 90)); // a depot about every 90 route km, like highway fuel stations
     for (let k = 0; k < nf; k++) {
       let fs = length * ((k + 0.5) / nf);
       if (nf === 1) fs = (stopS[Math.floor(stopS.length / 2)] + stopS[Math.floor(stopS.length / 2) - 1]) / 2;
-      for (let t = 0; t < 10 && (plazaS.some((p) => Math.abs(p - fs) < 2000) || (nf > 1 && stopS.some((q) => Math.abs(q - fs) < 500))); t++) fs += 700;
+      for (let t = 0; t < 10 && (plazaS.some((p) => Math.abs(p - fs) < 2000) || (borderS && Math.abs(borderS - fs) < 1500) || (nf > 1 && stopS.some((q) => Math.abs(q - fs) < 500))); t++) fs += 700;
       fuelS.push(fs);
     }
-    this.world = buildScenery(this.scene, road, { quality: set.quality, country, route, seed, india: country.autos, night: cfg.time !== 'day', stopS, fuelS, plazaS, plazaMandatory: plazaS.length > 0 });
+    this.world = buildScenery(this.scene, road, { quality: set.quality, country, route, seed, india: country.autos, night: cfg.time !== 'day', stopS, fuelS, plazaS, plazaMandatory: plazaS.length > 0, borderS });
+    this.border = borderS ? buildBorder(this.scene, road, borderS, route.border, { rnd: rng(seed + 7), scale }) : null;
+    this.curCountry = country;
     this.zones = [...this.world.termini, ...this.world.plazas];
     rebase(this.scene);
-    const fogFar = (set.quality === 'low' ? 450 : set.quality === 'high' ? 1300 : 800) * WEATHERS[cfg.weather].fog;
+    const fogFar = (set.quality === 'low' ? 450 : set.quality === 'high' ? 1300 : 800) * (MOBILE ? 0.75 : 1) * WEATHERS[cfg.weather].fog;
     this.stream = new Streamer(this.scene, road, this.world.dress, set.quality, Math.max(380, Math.min(1100, fogFar + 120)));
     this.setupSky(cfg.weather, cfg.time, typeDef);
     // bus
@@ -156,7 +171,7 @@ export class Game {
       wrongT: 0, speedT: 0, finished: false, hits: 0, lightsWarned: false, cash: 0, ontime: 0, late: 0, missed: 0,
     };
     const avg = typeDef.limit / 3.6 * (['ghat', 'snow', 'village', 'city'].includes(cfg.roadType) ? 0.42 : 0.55);
-    this.sched = this.world.stops.map((s, k) => 25 + (s.s - this.world.stops[0].s) / avg + k * 25 + 75 * this.plazaS.filter((p) => p < s.s).length);
+    this.sched = this.world.stops.map((s, k) => 25 + (s.s - this.world.stops[0].s) / avg + k * 25 + 75 * this.plazaS.filter((p) => p < s.s).length + (this.borderS && this.borderS < s.s ? borderTime(route.border.kind) : 0));
     // waiting passengers
     const R = rng(seed + 99);
     this.people = [];
@@ -200,7 +215,7 @@ export class Game {
     if (night) { sky.multiplyScalar(weather === 'clear' ? 1 : 0.5); fogC.copy(sky); }
     if (typeDef.biome === 'desert' && !night) fogC.lerp(new THREE.Color(0xe8d5b0), 0.4);
     const q = this.store.d.settings.quality;
-    const far = (q === 'low' ? 450 : q === 'high' ? 1300 : 800) * W.fog;
+    const far = (q === 'low' ? 450 : q === 'high' ? 1300 : 800) * (MOBILE ? 0.75 : 1) * W.fog;
     scn.fog = new THREE.Fog(fogC, Math.min(60, far * 0.2), far);
     this.camera.far = far * 1.3 + 100; this.camera.updateProjectionMatrix();
     // sky dome
@@ -287,9 +302,11 @@ export class Game {
     if (this.paused) { this.audio.update(0, 0, 0, false, false, true); this.render(); return; }
     const sub = 2; for (let k = 0; k < sub; k++) this.physics(dt / sub);
     this.gameplay(dt);
-    this.traffic.update(dt, this.b, this.world.tolls[0] && !this.world.tolls[0].passed ? this.world.tolls[0] : null, this.audio);
+    const gate = this.world.tolls.find((t) => !t.passed) || (this.border && this.border.stations.find((x) => !x.passed)) || null;
+    this.traffic.update(dt, this.b, gate, this.audio);
     this.traffic.collide(this.b, (rel, type) => this.crash(rel, type));
-    this.stream.update(this.b.x, this.b.z, this.ui.loadBudget || 4);
+    this.stream.update(this.b.x, this.b.z, this.ui.loadBudget || (MOBILE ? 2.5 : 4));
+    this.adaptRes(dt);
     this.road.follow(this.b.x, this.b.z, this.b.y);
     this.animate(dt);
     this.updateCamera(dt);
@@ -313,10 +330,10 @@ export class Game {
     const top = d.top / 3.6 * (b.gear === 'R' ? 0.18 : 1);
     const dir = b.gear === 'R' ? -1 : 1;
     const sp = Math.abs(b.v);
-    let a = 0;
+    let a = 0, aT = 0;
     if (thr > 0) {
       const same = Math.sign(b.v) === dir || sp < 0.3;
-      if (same) a += dir * thr * d.accel * 1.45 * Math.max(0, 1 - Math.pow(sp / top, 1.6));
+      if (same) { aT = thr * d.accel * 1.45 * Math.max(0, 1 - Math.pow(sp / top, 1.6)); a += dir * aT; }
       else a += -Math.sign(b.v) * thr * 3.5;
     }
     const grip = this.road.def.grip * W.grip * d.grip * (b.offroad ? 0.75 : 1);
@@ -409,7 +426,21 @@ export class Game {
     const tr = b.gear === 'N' ? 700 + inp.throttle * 1800 : 750 + frac * 1500 + thr * 250;
     b.rpm = lerp(b.rpm, b.engineOn && b.fuel > 0 ? tr : 0, Math.min(1, dt * 6));
     // fuel
-    if (!this.cfg.freeFuel) b.fuel = Math.max(0, b.fuel - dt * (0.0000015 + sp * 0.000001 * (0.55 + thr * 0.9) / this.tripScaleFuel()));
+    // diesel flow from engine power: traction power (mass x tractive accel x speed) at ~85 % driveline efficiency,
+    // ~0.25 L per kWh (BSFC ~210 g/kWh) + idle/aircon. A 12.5 t coach at 80 km/h comes out near 30 L/100 km.
+    const kW = (d.mass + (this.g ? this.g.pax.length * 70 : 0)) * aT * sp / 1000;
+    const lps = b.engineOn ? 0.0007 + (kW / 0.85) * 0.25 / 3600 : 0;
+    const sc = this.tripScaleFuel(), tank = d.tank || 250;
+    b.lps = lps; // litres per second at the engine (real)
+    if (this.g) {
+      const fu = this.g.fuel || (this.g.fuel = { used: 0, km: 0, l100: d.tank > 300 ? 30 : d.tank < 150 ? 17 : 36 });
+      const dkm = sp * dt / 1000 / sc, dl = lps * dt / sc; // route km / route litres (Quick trips scale distance)
+      fu.used += dl; fu.km += dkm; fu.bl = (fu.bl || 0) + dl; fu.bk = (fu.bk || 0) + dkm;
+      // running average over the last few km (buckets of 100 m; idling with no distance doesn't count)
+      if (fu.bk > 0.1) { fu.l100 = lerp(fu.l100, clamp(fu.bl / fu.bk * 100, 3, 250), Math.min(1, fu.bk / 4)); fu.bl = fu.bk = 0; }
+      if (sp < 0.5 && fu.bl > 0.5) fu.bl = 0.5; // long idle doesn't dump into the next bucket
+    }
+    if (!this.cfg.freeFuel) b.fuel = Math.max(0, b.fuel - lps * dt / sc / tank);
     if (b.fuel <= 0 && !this.g.outFuel) { this.g.outFuel = true; this.toast('Out of fuel! Call for help in the pause menu.', 4, 'bad'); }
   }
 
@@ -530,12 +561,14 @@ export class Game {
       if (Math.abs(b.s - f.s) < 18 && road.fwdSign * b.lat > road.H - 3.5 && Math.abs(b.v) < 0.3 && b.fuel < 0.999) {
         const add = Math.min(1 - b.fuel, dt * 0.12);
         b.fuel += add; g.outFuel = false;
-        const cost = add * 22000; // ~240 L tank of diesel
+        const cost = add * (this.busDef.tank || 250) * DIESEL;
         if (career) { this.store.d.money -= cost; g.fuelCost += cost; }
         g.refuel = 0.3;
       }
     }
     this.plazaStep(dt, career);
+    if (this.border) this.borderStep(dt, career);
+    this.fuelWatch(dt);
     if (g.refuel > 0) g.refuel -= dt;
     // ---- bus stops / passengers ----
     if (g.finished) return;
@@ -619,7 +652,7 @@ export class Game {
         if (still && ds > P.pump.s0 - P.s && ds < P.pump.s1 - P.s && d > P.pump.d0 && d < P.pump.d1 && b.fuel < 0.999) {
           const add = Math.min(1 - b.fuel, dt * 0.12);
           b.fuel += add; g.outFuel = false;
-          if (career) { const cost = add * 22000; this.store.d.money -= cost; g.fuelCost += cost; }
+          if (career) { const cost = add * (this.busDef.tank || 250) * DIESEL; this.store.d.money -= cost; g.fuelCost += cost; }
           g.refuel = 0.3;
         }
         if (b.fuel >= 0.9 && !P.fuelled) { P.fuelled = true; this.toast('⛽ Tank full', 1.5); }
@@ -647,6 +680,102 @@ export class Game {
           g.comfort = Math.max(0, g.comfort - 15);
           if (career) { g.fines += 1500; this.money(-1500, `Skipped the mandatory break at ${P.name}!`); } else this.toast(`Skipped the break at ${P.name} — passengers are unhappy`, 3, 'bad');
         } else if (P.mandatory && !P.fuelled && b.fuel < 0.6) this.toast('Fuel not topped up at the plaza — watch the gauge', 3, 'bad');
+      }
+    }
+  }
+  // next place to refuel ahead (fuel station or plaza), in route km; fuel range from the running consumption
+  fuelAhead() {
+    const b = this.b, W = this.world, sc = this.tripScaleFuel();
+    let best = null;
+    for (const f of W.fuels) if (f.s > b.s - 15 && (!best || f.s < best.s)) best = { s: f.s, name: 'Fuel station' };
+    for (const P of W.plazas) if (!P.passed && P.s > b.s - 40 && (!best || P.s < best.s)) best = { s: P.s, name: P.name };
+    if (best) best.km = Math.max(0, best.s - b.s) / 1000 / sc;
+    return best;
+  }
+  fuelInfo() {
+    const b = this.b, d = this.busDef, fu = this.g.fuel || { l100: 30, used: 0, km: 0 };
+    const litres = b.fuel * (d.tank || 250), l100 = Math.max(5, fu.l100);
+    return { litres, tank: d.tank || 250, l100, range: litres / l100 * 100, used: fu.used, km: fu.km, next: this.fuelAhead() };
+  }
+  fuelWatch(dt) {
+    if (this.cfg.freeFuel) return;
+    const g = this.g, b = this.b, F = this.fuelInfo(), w = g.fuelWarn || (g.fuelWarn = { reserve: false, crit: false, short: false, t: 0 });
+    w.t -= dt;
+    if (b.fuel > RESERVE + 0.05) { w.reserve = w.crit = false; }
+    if (!w.reserve && b.fuel < RESERVE) {
+      w.reserve = true; this.audio.warn && this.audio.warn();
+      this.toast(`⛽ Fuel on reserve: ${Math.round(F.litres)} L ≈ ${Math.round(F.range)} km left${F.next ? ` · ${F.next.name} in ${F.next.km.toFixed(1)} km` : ''} — refuel`, 5, 'bad');
+    }
+    if (!w.crit && b.fuel < CRITICAL) { w.crit = true; this.audio.warn && this.audio.warn(); this.toast(`⛽ CRITICAL: ${Math.round(F.range)} km of fuel left — stop at the next pump`, 5, 'bad'); }
+    // won't reach the next pump after this one?
+    if (F.next && w.t <= 0) {
+      const nextAfter = this.world.fuels.concat(this.world.plazas).map((x) => x.s).filter((s) => s > F.next.s + 50).sort((a, c) => a - c)[0];
+      const gapKm = nextAfter ? (nextAfter - b.s) / 1000 / this.tripScaleFuel() : (this.world.stops[this.world.stops.length - 1].s - b.s) / 1000 / this.tripScaleFuel();
+      const shortNow = F.range < gapKm * 1.1 && F.next.km < 3 && b.fuel < 0.9;
+      if (shortNow && !w.short) { w.short = true; w.t = 30; this.toast(`⛽ Fill up at ${F.next.name}: range ${Math.round(F.range)} km, ${nextAfter ? 'next pump' : 'terminus'} is ${Math.round(gapKm)} km away`, 5); }
+      if (!shortNow && F.next.km > 5) w.short = false;
+    }
+  }
+
+  // international border: stop at each control, passengers through the hall when required, fees, barrier
+  borderStep(dt, career) {
+    const B = this.border, g = this.g, b = this.b, road = this.road, kmh = Math.abs(b.v) * 3.6;
+    const ds0 = B.s0 - b.s;
+    if (B.tip === 0 && ds0 < 3000 && ds0 > 1500) {
+      B.tip = 1;
+      const what = B.kind === 'full' ? 'exit immigration, entry immigration and customs — passengers need passports ready' : B.kind === 'open' ? 'ID check and vehicle customs permit (Bhansar)' : 'Schengen border — no passport control, slow to 30 km/h, police may stop you';
+      this.toast(`${B.A.flag}→${B.B.flag} ${B.info.name} border in 3 km: ${what}`, 6);
+    }
+    if (B.kind === 'schengen' && !B.spot && Math.abs(b.s - B.s) < 160 && kmh > 50 && !B.slowWarned) { B.slowWarned = true; this.toast('🚓 Border zone: slow to 30 km/h', 2.5, 'bad'); }
+    if (!B.crossed && b.s > B.s) {
+      B.crossed = true; this.curCountry = B.B;
+      if (B.kind === 'schengen' && B.fee) { g.tolls += B.fee; if (career) this.money(-B.fee, B.info.name + ' toll'); }
+      this.toast(`${B.B.flag} Welcome to ${B.B.name}`, 3, 'good'); this.audio.blip(880, 0.15, 'sine', 0.1);
+    }
+    for (const st of B.stations) {
+      if (st.passed) continue;
+      const inBox = b.s > st.s0 && b.s < st.s1 + 0.3 && road.fwdSign * b.lat > -0.5, still = Math.abs(b.v) < 0.3;
+      if (!st.tip && b.s > st.s0 - 250) { st.tip = true; this.toast(`${st.icon} ${st.country.name} ${st.label}: stop at the barrier${st.doors ? ' and open the doors' : ''}`, 4); }
+      if (st.stage === 0 && inBox && still) {
+        st.stage = 1;
+        if (st.doors && !b.doors) this.toast(`${st.icon} Open the doors — passengers take their passports${st.type === 'customs' ? ' and luggage' : ''} into the hall`, 3.5);
+      }
+      if (st.stage === 1 || st.stage === 2) {
+        if (!inBox || !still) { if (st.stage === 2) this.toast('Check interrupted — stop at the barrier again', 2.5, 'bad'); st.stage = 0; }
+        else if (!st.doors || b.doors) {
+          if (st.stage === 1) {
+            st.stage = 2; this.audio.air && this.audio.air();
+            if (st.doors) { const n = Math.min(g.pax.length || 3, 8); for (let k = 0; k < n; k++) setTimeout(() => this.walkTo(st.hall, false), k * 300); }
+            this.toast(`${st.icon} ${st.label} in progress…`, 2.5);
+          }
+          const dur = st.dur + (st.type === 'customs' && B.secondary ? 18 : 0);
+          st.t += dt;
+          if (st.type === 'customs' || st.type === 'police') st.officer.position.z = 3 - 6 * (1 - Math.cos(st.t * 0.6));
+          if (st.type === 'customs' && B.secondary && !st.secTold && st.t > st.dur * 0.5) { st.secTold = true; this.toast('🛃 Selected for secondary inspection — luggage hold opened and X-rayed', 3.5); }
+          if (Math.floor(st.t / 5) !== Math.floor((st.t - dt) / 5) && st.t < dur - 1) this.toast(`${st.icon} ${st.label}… ${Math.ceil(dur - st.t)} s`, 1.6);
+          if (st.t >= dur) {
+            st.stage = 3; st.done = true;
+            if (st.doors) { const n = Math.min(g.pax.length || 3, 8); for (let k = 0; k < n; k++) setTimeout(() => this.walkTo(st.hall, true), k * 300); }
+            const fee = (st.type === 'entry' || st.type === 'bhansar') ? B.fee : 0;
+            if (fee) { g.tolls += fee; if (career) this.money(-fee, st.type === 'bhansar' ? 'Bhansar vehicle permit + border charges' : 'Border entry charges'); }
+            st.officer.position.z = 3;
+            this.toast(`✅ ${st.label} cleared${st.doors ? ' — everyone is back on board, close the doors' : ''}`, 3, 'good');
+          }
+        }
+      }
+      const open = st.stage === 3 && (!st.doors || !b.doors);
+      st.open = lerp(st.open, open ? 1 : 0, Math.min(1, dt * 2));
+      for (const a of st.arms) a.piv.rotation.z = a.sgn * st.open * 1.35;
+      if (b.s > st.s1 + 0.6 && !st.passed) {
+        if (st.stage !== 3) {
+          // ran the control
+          st.passed = true; st.stage = 3; st.open = 1;
+          this.crash(Math.abs(b.v), 'barrier');
+          g.comfort = Math.max(0, g.comfort - 30);
+          const fine = st.type === 'police' ? 8000 : 40000;
+          if (career) { g.fines += fine; this.money(-fine, `Drove through ${st.country.name} ${st.label.toLowerCase()} without stopping!`); }
+          else this.toast(`🚨 You ran the ${st.label.toLowerCase()}!`, 3, 'bad');
+        } else if (b.s > st.s1 + 12) st.passed = true;
       }
     }
   }
@@ -806,6 +935,21 @@ export class Game {
     cam.updateProjectionMatrix();
   }
 
+  // dynamic resolution: drop render scale when frames run long (thermal throttling, busy towns), recover slowly
+  adaptRes(dt) {
+    const ms = dt * 1000;
+    this.ftAvg += (ms - this.ftAvg) * 0.05;
+    // the display's own frame interval (60 / 90 / 120 Hz, or 30 Hz battery saver): only react to frames slower than it
+    this.vsync = Math.min(ms > 4 ? ms : 99, (this.vsync || 16.7) + 0.02);
+    this.resT = (this.resT || 0) + dt; if (this.resT < 1) return;
+    this.resT = 0;
+    if (document.hidden) return;
+    const lo = MOBILE ? 0.55 : 0.7, base = Math.max(this.vsync, 8.3);
+    let s = this.prScale;
+    if (this.ftAvg > base * 1.45) s = Math.max(lo, s - 0.1); else if (this.ftAvg < base * 1.1) s = Math.min(1, s + 0.05);
+    if (s !== this.prScale) { this.prScale = s; this.renderer.setPixelRatio(this.prCap * s); this.resize(); }
+  }
+
   render() {
     const r = this.renderer;
     r.setRenderTarget(null); r.clear();
@@ -815,10 +959,12 @@ export class Game {
     if (mirrors) {
       this.mirrorFrame = (this.mirrorFrame || 0) + 1;
       const ud = this.bus.userData;
-      if (this.mirrorFrame % 2 === 0) {
+      if (this.mirrorFrame % (MOBILE ? 2 : 1) === 0) {
         ud.ext.visible = true; ud.int.visible = false;
         const parts = this.particles; if (parts) parts.visible = false;
+        const which = (this.mirrorFrame / (MOBILE ? 2 : 1)) & 1; // one mirror per pass
         ud.mirrorPos.forEach((mp, k) => {
+          if (k !== which) return;
           const mc = this.mirrorCam[k];
           mc.position.copy(mp).applyMatrix4(this.bus.matrixWorld);
           const back = tmpV.set(k === 0 ? 0.13 : -0.13, -0.06, -1).applyQuaternion(this.bus.quaternion);

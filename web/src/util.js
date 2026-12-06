@@ -49,3 +49,7 @@ export function fmtMoney(v, country) {
 export function shade(hex, f) {
   const c = new THREE.Color(hex); c.multiplyScalar(f); return '#' + c.getHexString();
 }
+
+// phones / tablets / the Android WebView shell: GPUs and CPUs are several times weaker than a desktop
+export const MOBILE = typeof navigator !== 'undefined' && (/Android|iPhone|iPad|iPod|Mobile|Silk/i.test(navigator.userAgent) || !!window.ReactNativeWebView
+  || (navigator.maxTouchPoints > 1 && window.matchMedia && matchMedia('(pointer: coarse)').matches));

@@ -205,12 +205,12 @@ export function routeKm(route, roadType, seed = 1) {
 }
 
 export const BUSES = [
-  { id: 'city', name: 'City Ordinary', price: 0, seats: 40, top: 70, accel: 1.15, mass: 11000, len: 11, wid: 2.5, hei: 3.1, grip: 1.0, comfort: 0.8, fare: 1.0, decks: 1, body: '#c0392b', stripe: '#f1c40f', roof: '#ecf0f1' },
-  { id: 'mini', name: 'Mini Bus', price: 60000, seats: 22, top: 85, accel: 1.5, mass: 6000, len: 7.6, wid: 2.3, hei: 2.9, grip: 1.05, comfort: 0.9, fare: 1.1, decks: 1, body: '#2980b9', stripe: '#ecf0f1', roof: '#ecf0f1' },
-  { id: 'express', name: 'Express Coach', price: 150000, seats: 45, top: 100, accel: 1.25, mass: 12500, len: 12, wid: 2.55, hei: 3.4, grip: 1.0, comfort: 1.0, fare: 1.35, decks: 1, body: '#ecf0f1', stripe: '#16a085', roof: '#bdc3c7' },
-  { id: 'sleeper', name: 'Sleeper Coach', price: 260000, seats: 30, top: 95, accel: 1.1, mass: 14000, len: 12.5, wid: 2.6, hei: 3.7, grip: 0.98, comfort: 1.15, fare: 2.1, decks: 1, body: '#8e44ad', stripe: '#f39c12', roof: '#ecf0f1' },
-  { id: 'luxury', name: 'Luxury Multi-axle', price: 420000, seats: 49, top: 115, accel: 1.35, mass: 15500, len: 13.7, wid: 2.6, hei: 3.6, grip: 1.08, comfort: 1.3, fare: 2.0, decks: 1, body: '#1c2833', stripe: '#d35400', roof: '#2c3e50' },
-  { id: 'dd', name: 'Double Decker', price: 330000, seats: 70, top: 65, accel: 1.0, mass: 16000, len: 11.2, wid: 2.55, hei: 4.4, grip: 0.92, comfort: 0.95, fare: 1.2, decks: 2, body: '#c0392b', stripe: '#ecf0f1', roof: '#c0392b' },
+  { id: 'city', tank: 200, name: 'City Ordinary', price: 0, seats: 40, top: 70, accel: 1.15, mass: 11000, len: 11, wid: 2.5, hei: 3.1, grip: 1.0, comfort: 0.8, fare: 1.0, decks: 1, body: '#c0392b', stripe: '#f1c40f', roof: '#ecf0f1' },
+  { id: 'mini', tank: 100, name: 'Mini Bus', price: 60000, seats: 22, top: 85, accel: 1.5, mass: 6000, len: 7.6, wid: 2.3, hei: 2.9, grip: 1.05, comfort: 0.9, fare: 1.1, decks: 1, body: '#2980b9', stripe: '#ecf0f1', roof: '#ecf0f1' },
+  { id: 'express', tank: 350, name: 'Express Coach', price: 150000, seats: 45, top: 100, accel: 1.25, mass: 12500, len: 12, wid: 2.55, hei: 3.4, grip: 1.0, comfort: 1.0, fare: 1.35, decks: 1, body: '#ecf0f1', stripe: '#16a085', roof: '#bdc3c7' },
+  { id: 'sleeper', tank: 400, name: 'Sleeper Coach', price: 260000, seats: 30, top: 95, accel: 1.1, mass: 14000, len: 12.5, wid: 2.6, hei: 3.7, grip: 0.98, comfort: 1.15, fare: 2.1, decks: 1, body: '#8e44ad', stripe: '#f39c12', roof: '#ecf0f1' },
+  { id: 'luxury', tank: 450, name: 'Luxury Multi-axle', price: 420000, seats: 49, top: 115, accel: 1.35, mass: 15500, len: 13.7, wid: 2.6, hei: 3.6, grip: 1.08, comfort: 1.3, fare: 2.0, decks: 1, body: '#1c2833', stripe: '#d35400', roof: '#2c3e50' },
+  { id: 'dd', tank: 250, name: 'Double Decker', price: 330000, seats: 70, top: 65, accel: 1.0, mass: 16000, len: 11.2, wid: 2.55, hei: 4.4, grip: 0.92, comfort: 0.95, fare: 1.2, decks: 2, body: '#c0392b', stripe: '#ecf0f1', roof: '#c0392b' },
 ];
 
 export const HORNS = [
@@ -236,5 +236,9 @@ export const TIMES = {
 export const VIEWS = ['cockpit', 'chase', 'far', 'top', 'cinematic', 'passenger', 'bumper'];
 export const VIEW_NAMES = { cockpit: 'Driver', chase: 'Chase', far: 'Far Chase', top: 'Top Down', cinematic: 'Cinematic', passenger: 'Passenger', bumper: 'Bumper' };
 
+// diesel, ₹ per litre (converted with the country rate for display)
+export const DIESEL = 92;
+// low-fuel reserve: warn at 15 % of the tank, critical at 7 %
+export const RESERVE = 0.15, CRITICAL = 0.07;
 export const DRIVER_COST = 25000;
 export const START_MONEY = 40000;
