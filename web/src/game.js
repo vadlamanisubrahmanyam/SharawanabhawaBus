@@ -80,6 +80,7 @@ export class Game {
   resize() {
     const w = window.innerWidth, h = window.innerHeight;
     this.prCap = this.targetPR();
+    if ((this.store.d.settings.res || 'auto') !== 'auto') this.prScale = 1; // fixed tiers draw every pixel they promise
     this.renderer.setPixelRatio(this.prCap * this.prScale);
     this.renderer.setSize(w, h, false);
     const pr = this.renderer.getPixelRatio();
@@ -606,8 +607,9 @@ export class Game {
         b.fuel += add; g.outFuel = false;
         const cost = add * (this.busDef.tank || 250) * DIESEL;
         if (career) { this.store.d.money -= cost; g.fuelCost += cost; }
+        if (f.meter) f.meter.add(add * (this.busDef.tank || 250), cost * ((this.cfg.country && this.cfg.country.rate) || 1));
         g.refuel = 0.3;
-      }
+      } else if (f.meter && Math.abs(dsf) > 40) f.meter.reset();
     }
     this.plazaStep(dt, career);
     if (this.border) this.borderStep(dt, career);
@@ -1088,7 +1090,7 @@ export class Game {
     this.resT = (this.resT || 0) + dt; if (this.resT < 1) return;
     this.resT = 0;
     if (document.hidden || (this.store.d.settings.res || 'auto') !== 'auto') return;
-    const lo = 0.7, base = Math.max(this.vsync, 8.3);
+    const lo = Math.min(1, Math.max(0.7, 1 / (this.prCap || 1))), base = Math.max(this.vsync, 8.3); // never below 1 render pixel per screen point (that blurs)
     let s = this.prScale;
     if (this.ftAvg > base * 1.45) s = Math.max(lo, s - 0.1); else if (this.ftAvg < base * 1.1) s = Math.min(1, s + 0.05);
     if (s !== this.prScale) { this.prScale = s; this.resize(); }

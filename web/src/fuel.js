@@ -14,6 +14,8 @@ const BRANDS_W = [['FUEL STOP', '#00897b', '#ffffff'], ['ROADSTAR', '#c62828', '
 
 export function buildFuelStation(scene, road, sF, opt) {
   const { india, night, seed } = opt, R = rng(seed);
+  const cur = opt.cur || (india ? '₹' : ''), price = opt.price || (india ? 92 : 1.79);
+  const pf = (v) => v.toFixed(2);
   const side = road.fwdSign, H = road.H, tmp = {};
   const [bname, bc, bc2] = (india ? BRANDS_IN : BRANDS_W)[Math.floor(R() * 3)];
   const at = (s, d) => road.pointAt(s, side * (H + d), tmp);
@@ -50,15 +52,34 @@ export function buildFuelStation(scene, road, sF, opt) {
   // dispensers: two per island, both sides, with screens, nozzles and hoses
   const dispTex = canvasTex(160, 320, (g, w, h) => {
     g.fillStyle = '#f7f7f5'; g.fillRect(0, 0, w, h); g.fillStyle = bc; g.fillRect(0, 0, w, 58); g.fillStyle = bc2; g.font = 'bold 24px sans-serif'; g.textAlign = 'center'; g.fillText(india ? 'HSD · DIESEL' : 'DIESEL', w / 2, 38);
-    g.fillStyle = '#0b1b2b'; g.fillRect(16, 74, w - 32, 92); g.fillStyle = '#7CFC00'; g.font = 'bold 22px monospace'; g.fillText(india ? '₹ 0000.00' : '0000.00', w / 2, 104); g.fillText('L 000.00', w / 2, 130); g.fillStyle = '#ffd54f'; g.fillText(india ? '₹92.40/L' : '1.79/L', w / 2, 156);
+    g.fillStyle = '#0b1b2b'; g.fillRect(16, 74, w - 32, 92);
     g.fillStyle = '#ccc'; for (let r = 0; r < 4; r++) for (let c = 0; c < 3; c++) g.fillRect(36 + c * 30, 184 + r * 24, 22, 16);
     g.fillStyle = '#888'; g.fillRect(0, h - 40, w, 40); g.fillStyle = bc; g.fillRect(0, h - 46, w, 6);
   });
+  // live meter (shared by this station's pumps): sale amount, litres, unit price — counts up while the bus fills
+  const mc = document.createElement('canvas'); mc.width = 256; mc.height = 184;
+  const mg = mc.getContext('2d'), meterTex = new THREE.CanvasTexture(mc); meterTex.colorSpace = THREE.SRGBColorSpace;
+  const drawMeter = (L, amt) => {
+    mg.fillStyle = '#06121c'; mg.fillRect(0, 0, 256, 184); mg.textBaseline = 'middle';
+    mg.fillStyle = '#5f7d8c'; mg.font = 'bold 20px sans-serif'; mg.textAlign = 'left';
+    mg.fillText('SALE ' + cur, 10, 30); mg.fillText('LITRES', 10, 90); mg.fillText('PRICE/L', 10, 150);
+    mg.textAlign = 'right'; mg.font = 'bold 40px monospace';
+    mg.fillStyle = '#7CFC00'; mg.fillText(pf(amt), 248, 32); mg.fillText(pf(L), 248, 92);
+    mg.fillStyle = '#ffd54f'; mg.font = 'bold 32px monospace'; mg.fillText(pf(price), 248, 152);
+    meterTex.needsUpdate = true;
+  };
+  drawMeter(0, 0);
+  const meterMat = new THREE.MeshBasicMaterial({ map: meterTex, toneMapped: false });
+  const meterGeo = new THREE.PlaneGeometry(0.86, 0.6);
+  const meter = { L: 0, amt: 0, shown: -1,
+    add(l, a) { this.L += l; this.amt += a; if (Math.abs(this.L - this.shown) > 0.05) { this.shown = this.L; drawMeter(this.L, this.amt); } },
+    reset() { if (this.L) { this.L = this.amt = 0; this.shown = 0; drawMeter(0, 0); } } };
   const dispMat = glow(std({ map: dispTex, roughness: 0.45 }), dispTex, 0.35), dispSide = MAT.matte(0xe8e8e4);
   const dispGeo = new THREE.BoxGeometry(1.1, 2.1, 0.6).translate(0, 1.05, 0);
   for (const d of FUEL.island) for (const s of [sF - 4.2, sF + 4.2]) {
     const p = new THREE.Group();
     p.add(mesh(dispGeo, [dispSide, dispSide, MAT.matte(0x666666), dispSide, dispMat, dispMat]));
+    for (const zs of [-1, 1]) { const sc = mesh(meterGeo, meterMat); sc.position.set(0, 1.31, zs * 0.302); if (zs < 0) sc.rotation.y = Math.PI; p.add(sc); }
     for (const zs of [-1, 1]) {
       const hose = mesh(new THREE.TorusGeometry(0.42, 0.025, 6, 14, Math.PI * 1.1).rotateY(Math.PI / 2).translate(0, 1.35, zs * 0.34), MAT.rubber()); p.add(hose);
       const noz = mesh(new THREE.BoxGeometry(0.07, 0.22, 0.12).translate(0.5, 1.5, zs * 0.33), MAT.paint(0x2e7d32, false)); p.add(noz);
@@ -104,7 +125,7 @@ export function buildFuelStation(scene, road, sF, opt) {
   const priceTex = canvasTex(256, 640, (g, w, h) => {
     g.fillStyle = '#ffffff'; g.fillRect(0, 0, w, h); g.fillStyle = bc; g.fillRect(0, 0, w, 150); g.fillStyle = bc2 === '#ffffff' ? '#fff' : bc2; g.font = 'bold 40px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
     bname.split(' ').slice(0, 2).forEach((t, i) => g.fillText(t, w / 2, 50 + i * 50));
-    const rows = india ? [['DIESEL', '92.40'], ['PETROL', '101.80'], ['CNG', '76.50']] : [['DIESEL', '1.79'], ['UNLEADED', '1.69'], ['PREMIUM', '1.89']];
+    const rows = india ? [['DIESEL', pf(price)], ['PETROL', pf(price * 1.1)], ['CNG', pf(price * 0.83)]] : [['DIESEL', pf(price)], ['UNLEADED', pf(price * 0.95)], ['PREMIUM', pf(price * 1.06)]];
     rows.forEach(([n, p], i) => { g.fillStyle = '#10202e'; g.fillRect(14, 180 + i * 140, w - 28, 120); g.fillStyle = '#ffffff'; g.font = 'bold 28px sans-serif'; g.fillText(n, w / 2, 210 + i * 140); g.fillStyle = '#ff5252'; g.font = 'bold 56px monospace'; g.fillText(p, w / 2, 262 + i * 140); });
   });
   const totem = new THREE.Group();
@@ -121,5 +142,5 @@ export function buildFuelStation(scene, road, sF, opt) {
   put(bakedPerson(R, india, 'stand', { luggage: false, adult: true }), sF - 3, FUEL.island[0] - 1.3, y0, Math.PI);
   put(bakedPerson(R, india, 'phone', { luggage: false, adult: true }), st0 + 8, sd0 - 2, y0, R() * 6);
   // advance sign
-  return { s: sF, pos: (at(sF, 10), new THREE.Vector3(tmp.x, tmp.y, tmp.z)), name: bname };
+  return { s: sF, pos: (at(sF, 10), new THREE.Vector3(tmp.x, tmp.y, tmp.z)), name: bname, meter };
 }

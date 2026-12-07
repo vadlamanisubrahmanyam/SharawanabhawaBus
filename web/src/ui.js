@@ -482,9 +482,11 @@ export class UI {
       </div>
       <div class="ticket" id="ticket"></div>
       <div class="flash" id="flash"></div>
+      <div class="rotate-hint" id="rothint">📱↻ Turn your phone sideways for the full driver's view and mirrors<small>tap to hide</small></div>
     </div>`);
     this.root.appendChild(el);
     this.hudEl = el;
+    $('#rothint', el).onclick = (e) => { e.currentTarget.remove(); };
     const steerbox = $('#steerbox', el);
     if (s.steer === 'wheel') {
       steerbox.innerHTML = `<div class="wheel" id="wheel"><svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="44" fill="none" stroke="#222" stroke-width="10"/><circle cx="50" cy="50" r="44" fill="none" stroke="#555" stroke-width="2"/>

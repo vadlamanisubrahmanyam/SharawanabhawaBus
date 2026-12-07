@@ -5,6 +5,7 @@ import { DS, CHUNK } from './road.js';
 import { buildTerminus, inTerminus } from './terminus.js';
 import { buildPlaza, plazaName, PLZ } from './plaza.js';
 import { buildFuelStation } from './fuel.js';
+import { DIESEL } from './data.js';
 
 const lam = (c, o = {}) => new THREE.MeshLambertMaterial({ color: c, ...o });
 const box = (w, h, d, m) => new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m);
@@ -99,7 +100,7 @@ export function buildScenery(scene, road, ctx) {
   });
   const fuelS = ctx.fuelS || [(out.stops[Math.floor(nStops / 2)].s + out.stops[Math.floor(nStops / 2) - 1].s) / 2];
   fuelS.forEach((fs, k) => {
-    out.fuels.push(buildFuelStation(scene, road, fs, { india, night: ctx.night, seed: seed + 900 + k * 13 }));
+    out.fuels.push(buildFuelStation(scene, road, fs, { india, night: ctx.night, seed: seed + 900 + k * 13, cur: country && country.cur, price: DIESEL * ((country && country.rate) || 1) }));
     for (const [dist, lab] of [[1000, '1 km'], [300, '300 m']]) addSign(scene, road, fs - 24 - dist, signTex(['⛽ FUEL · SHOP · AIR', lab], '#1565c0', '#fff', 256, 128), 1.8);
   });
   // highway food plazas (mandatory meal + fuel halt on long routes), with advance boards
