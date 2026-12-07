@@ -33,7 +33,7 @@ export class Audio {
     src.connect(f); f.connect(g); g.connect(this.master); src.start();
     return g;
   }
-  update(rpm, throttle, speed, rain, offroad, paused) {
+  update(rpm, throttle, speed, rain, offroad, paused, run = 1) {
     if (!this.ctx) return;
     const t = this.ctx.currentTime;
     const base = 22 + rpm / 32;
@@ -42,7 +42,7 @@ export class Audio {
     this.o3.frequency.setTargetAtTime(base / 2, t, 0.05);
     this.engF.frequency.setTargetAtTime(220 + rpm * 0.35 + throttle * 600, t, 0.08);
     const k = paused ? 0 : 1;
-    this.eng.gain.setTargetAtTime(k * (0.07 + throttle * 0.11 + rpm / 40000), t, 0.08);
+    this.eng.gain.setTargetAtTime(k * run * (0.07 + throttle * 0.11 + rpm / 40000), t, 0.08);
     this.road.gain.setTargetAtTime(k * Math.min(0.25, speed / 120) * (offroad ? 2.2 : 1), t, 0.1);
     this.wind.gain.setTargetAtTime(k * Math.min(0.12, (speed / 300) ** 2 * 1.5), t, 0.2);
     this.rainN.gain.setTargetAtTime(k * (rain ? 0.08 : 0), t, 0.5);
@@ -83,6 +83,21 @@ export class Audio {
     const g = c.createGain(); g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
     s.connect(f); f.connect(g); g.connect(this.master); s.start(t); s.stop(t + dur + 0.05);
   }
+  // starter motor: geared whine + compression pulses for dur seconds
+  starter(dur) {
+    if (!this.ctx) return;
+    const c = this.ctx, t = c.currentTime;
+    const g = c.createGain(); g.gain.value = 0; g.connect(this.master);
+    const f = c.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = 520; f.Q.value = 1.2; f.connect(g);
+    const o = c.createOscillator(); o.type = 'sawtooth'; o.frequency.setValueAtTime(95, t); o.frequency.linearRampToValueAtTime(150, t + dur); o.connect(f);
+    const lfo = c.createOscillator(), lg = c.createGain(); lfo.frequency.value = 7.5; lg.gain.value = 0.09; lfo.connect(lg); lg.connect(g.gain);
+    g.gain.setTargetAtTime(0.14, t, 0.03); g.gain.setTargetAtTime(0, t + dur, 0.05);
+    o.start(t); lfo.start(t); o.stop(t + dur + 0.4); lfo.stop(t + dur + 0.4);
+    this.starterStop = () => { try { g.gain.cancelScheduledValues(c.currentTime); g.gain.setTargetAtTime(0, c.currentTime, 0.03); } catch (e) {} };
+  }
+  // the engine catches: a low thump and a rev flare (the main engine sound follows the rpm)
+  catchEngine() { this.noise(0.35, 140, 0.45, 'lowpass'); this.blip(55, 0.5, 'sawtooth', 0.12, 30); }
+  stopEngine() { if (this.starterStop) this.starterStop(); this.noise(0.5, 120, 0.25, 'lowpass'); this.air(); }
   tick() { this.blip(1800, 0.03, 'square', 0.05); }
   door() { this.noise(0.7, 2500, 0.25, 'bandpass', -1800); }
   crash() { this.noise(0.6, 600, 0.6, 'lowpass'); this.blip(90, 0.4, 'sawtooth', 0.3, -40); }

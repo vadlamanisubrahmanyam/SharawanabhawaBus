@@ -500,6 +500,7 @@ export class UI {
         <p><b>Custom routes:</b> Career → 🧭 Plan a custom route: pick real towns (plus up to 3 via towns) inside your country or across a land border. Distances come from real geography.</p>
         <p><b>Borders:</b> 🛂 full posts (India–Bangladesh, USA–Canada/Mexico): stop at each barrier, open the doors for immigration and customs, pay the border charges. 🛃 India–Nepal: ID check + vehicle customs permit. 🇪🇺 Schengen: no passport control, slow to 30 km/h, police may stop you. A one-off cross-border route permit is needed outside Schengen. Running a control means a heavy fine.</p>
         <p><b>Fuel:</b> the HUD shows litres left, consumption (L/100 km) and range to empty. Below the 15 % reserve you get an alert with the distance to the next pump; fuel stations are about every 90 km.</p>
+        <p><b>Engine:</b> every trip starts with the engine off. Press the ⏻ <b>ENGINE START/STOP</b> button (or X) — the starter cranks for a second, then it idles. Switch it off at fuel pumps (refuelling needs the engine off) and at the end of the trip. Running dry stalls the engine.</p>
         <p><b>Food &amp; fuel halts:</b> every intercity route has a 🍽⛽ highway plaza halt by default (more on long routes; set the number and break length under <b>Journey pace &amp; halts</b>). Pull in, refuel at the pumps, park and open the doors for the break. Skipping it costs a fine and passenger comfort.</p>
         <p><b>Journey pace:</b> <b>Distance speed-up</b> ×1–×50 shrinks the drive (1 km driven = N km of route; HUD, fares and fuel stay in real km). <b>Clock speed-up</b> makes the in-game clock and timetable run faster; Auto matches the distance so arrival times look real.</p>
         <p><b>India tips:</b> honk at cows and they move · slow down for speed breakers · toll plazas open when you roll in below 20 km/h · drive on the LEFT.</p>
@@ -543,6 +544,7 @@ export class UI {
         <button class="ib" id="hb">Ⓟ</button>
         <button class="ib horn" id="horn">📯</button>
         <button class="ib cc" id="cc" title="Cruise control (K)">🅲</button>
+        <button class="eng" id="eng" title="Engine start / stop (X)"><i>⏻</i><b>ENGINE</b><small>START<br>STOP</small></button>
         <div class="pedal brake" id="brake"><span>BRAKE</span></div>
         <div class="pedal gas" id="gas"><span>ACCEL</span></div>
       </div>
@@ -593,6 +595,7 @@ export class UI {
     tap('#wip', () => (g.b.wipers = !g.b.wipers));
     tap('#door', () => this.doors());
     tap('#cc', () => this.ctl.toggleCruise());
+    tap('#eng', () => { this.audio.init(); g.engineButton(); this.hudT = 0; });
     this.ctl.cruise.on = false;
     for (const gr of ['R', 'N', 'D']) tap('#g' + gr, () => this.gear(gr));
     // look-around drag on empty screen
@@ -871,6 +874,7 @@ export class UI {
     const needOpen = !b.doors && !g.boarding, needClose = b.doors && !!(g.boarding && g.boarding.done);
     $('#door', E).classList.toggle('pulse', !!stp && Math.abs(stp.s - b.s) < 11 && Math.abs(b.v) < 0.4 && (needOpen || needClose));
     $('#door', E).dataset.state = b.doors ? 'OPEN' : 'SHUT';
+    const eng = $('#eng', E); eng.classList.toggle('on', !!b.engineOn); eng.classList.toggle('crank', b.crank > 0); eng.classList.toggle('pulse', !b.engineOn && !(b.crank > 0) && !g.finished);
     this.drawMap(game);
   }
 
@@ -1067,6 +1071,7 @@ export class UI {
         case 'KeyN': this.gear(g.b.gear === 'N' ? 'D' : 'N'); break;
         case 'KeyM': if (this.closeMap) this.closeMap(); else this.openMap(); break;
         case 'KeyK': this.ctl.toggleCruise(); break;
+        case 'KeyX': g.engineButton(); this.hudT = 0; break;
         case 'Equal': case 'NumpadAdd': this.ctl.adjustCruise(5); break;
         case 'Minus': case 'NumpadSubtract': this.ctl.adjustCruise(-5); break;
         case 'KeyP': case 'Escape': if (this.closeMap) this.closeMap(); else this.togglePause(); break;

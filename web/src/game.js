@@ -202,11 +202,11 @@ export class Game {
     const P = road.pointAt(s0, this.world.stops[0].bayLat + (this.world.stops[0].term ? -0.25 : 0.2) * road.fwdSign);
     const d = this.busDef;
     this.b = {
-      x: P.x, z: P.z, y: P.y, yaw: P.h, v: 0, steer: 0, gear: 'D', rpm: 700, gearNo: 1,
+      x: P.x, z: P.z, y: P.y, yaw: P.h, v: 0, steer: 0, gear: 'D', rpm: 0, gearNo: 1,
       pitch: 0, roll: 0, bounce: 0, bounceV: 0, fuel: cfg.freeFuel ? 1 : 0.75,
       damage: st.damage || 0, s: s0, lat: 0, i: -1, dirSign: 1, L: d.len, W: d.wid, horn: false,
       doors: false, doorT: 0, lights: cfg.time !== 'day', ind: 0, hazard: false, wipers: cfg.weather === 'rain' || cfg.weather === 'snow', wiperT: 0,
-      handbrake: false, accel: 0, latAcc: 0, offroad: false, engineOn: true,
+      handbrake: false, accel: 0, latAcc: 0, offroad: false, engineOn: false, crank: 0, engT: 0,
     };
     this.stream.prime(this.b.x, this.b.z);
     road.follow(this.b.x, this.b.z, this.b.y);
@@ -242,7 +242,7 @@ export class Game {
     this.clock.getDelta();
     this.toast(`${route.from} → ${route.to}`, 3);
     if (this.b.damage >= 70) this.toast('Your bus is badly damaged — repair it in the Garage', 4, 'bad');
-    this.toast(this.cfg.mode === 'career' ? 'Open the doors (O / 🚪) to board passengers, then leave the bus stand by the EXIT gate' : 'Free drive — pull out of Platform 1 and leave by the EXIT gate', 5);
+    this.toast(this.cfg.mode === 'career' ? 'Press ⏻ ENGINE START (X), open the doors (O / 🚪) to board passengers, then leave by the EXIT gate' : 'Free drive — press ⏻ ENGINE START (X), then pull out of Platform 1 and leave by the EXIT gate', 6);
     if (this.haltsShort > 0) setTimeout(() => this.toast(`🍽⛽ Only ${this.plazaS.length} of ${this.plazaS.length + this.haltsShort} food/fuel halts fit between the stops at distance ×${this.distX} — lower the distance speed-up for more`, 5), 5500);
   }
 
@@ -375,6 +375,8 @@ export class Game {
     b.steer += clamp(target - b.steer, -1.6 * dt, 1.6 * dt);
     // longitudinal
     let thr = b.engineOn && b.fuel > 0 ? inp.throttle : 0;
+    b.engT = Math.max(0, (b.engT || 0) - dt);
+    if (!b.engineOn && !(b.crank > 0) && inp.throttle > 0.3 && b.engT <= 0 && this.g && !this.g.finished) { b.engT = 4; this.toast('⏻ Engine is off — press ENGINE START (X)', 2, 'bad'); }
     if (b.gear === 'N') thr = 0;
     const top = d.top / 3.6 * (b.gear === 'R' ? 0.18 : 1);
     const dir = b.gear === 'R' ? -1 : 1;
@@ -473,7 +475,13 @@ export class Game {
     b.gearNo = b.gear === 'R' ? 1 : clamp(Math.floor(kmh / step) + 1, 1, 6);
     const frac = b.gear === 'R' ? kmh / 18 : (kmh - (b.gearNo - 1) * step) / step;
     const tr = b.gear === 'N' ? 700 + inp.throttle * 1800 : 750 + frac * 1500 + thr * 250;
-    b.rpm = lerp(b.rpm, b.engineOn && b.fuel > 0 ? tr : 0, Math.min(1, dt * 6));
+    // engine: cranking (starter motor ~250 rpm with compression pulses) -> catch with a flare -> idle; off spins down
+    if (b.crank > 0) {
+      b.crank -= dt;
+      b.rpm = 230 + Math.sin(b.crank * 52) * 70;
+      if (b.crank <= 0) { b.crank = 0; b.engineOn = true; b.rpm = 1150; this.audio.catchEngine(); this.toast('✅ Engine running', 1.4, 'good'); }
+    } else b.rpm = lerp(b.rpm, b.engineOn && b.fuel > 0 ? tr : 0, Math.min(1, dt * (b.engineOn ? 6 : 1.6)));
+    if (b.engineOn && b.fuel <= 0) { b.engineOn = false; this.toast('⛽ Out of fuel — the engine has stalled', 3, 'bad'); }
     // fuel
     // diesel flow from engine power: traction power (mass x tractive accel x speed) at ~85 % driveline efficiency,
     // ~0.25 L per kWh (BSFC ~210 g/kWh) + idle/aircon. A 12.5 t coach at 80 km/h comes out near 30 L/100 km.
@@ -494,6 +502,19 @@ export class Game {
   }
 
   // on shortened trips fuel burns faster so the tank still matters
+  // push-button ENGINE START / STOP
+  engineButton() {
+    const b = this.b; if (!b || this.g.finished) return;
+    if (b.engineOn || b.crank > 0) {
+      b.engineOn = false; b.crank = 0; this.audio.stopEngine();
+      this.toast(Math.abs(b.v) > 1.5 ? '⚠ Engine off while moving — no power, brakes on air reserve' : '⏻ Engine off', 2, Math.abs(b.v) > 1.5 ? 'bad' : '');
+      if (this.ui.ctl && this.ui.ctl.cruise) this.ui.ctl.cruise.on = false;
+      return;
+    }
+    if (b.fuel <= 0) { this.audio.starter(0.7); this.toast('⛽ Tank empty — the engine cranks but will not start', 2.5, 'bad'); return; }
+    b.crank = 1.1 + Math.random() * 0.5; this.audio.starter(b.crank);
+    this.toast('🔑 Starting…', 1);
+  }
   // break length as the passengers experience it (clock time) and as you wait (real time)
   breakMsg() { const cm = Math.round(this.breakS * (this.timeX || 1) / 60); return (this.timeX || 1) > 1 && cm >= 1 ? `${cm}-min break (${this.breakS} s)` : `${this.breakS} s break`; }
   tripScaleFuel() { return Math.max(0.1, this.tripScale || 1); }
@@ -612,7 +633,9 @@ export class Game {
       const dsf = f.s - b.s;
       if (!f.tip && dsf < 350 && dsf > 100) { f.tip = true; this.toast(`⛽ ${f.name || 'Fuel station'} in 300 m — pull onto the forecourt and stop beside a pump island`, 4); }
       const dd = road.fwdSign * b.lat - road.H; // distance out from the road edge
-      if (Math.abs(dsf) < 10 && dd > 0.8 && dd < FUEL.island[1] + 3.6 && Math.abs(b.v) < 0.3 && b.fuel < 0.999) {
+      const atPump = Math.abs(dsf) < 10 && dd > 0.8 && dd < FUEL.island[1] + 3.6 && Math.abs(b.v) < 0.3 && b.fuel < 0.999;
+      if (atPump && (b.engineOn || b.crank > 0)) { if (!f.engTip) { f.engTip = true; this.toast('⛽ Switch the engine OFF to refuel (⏻ button / X) — station safety rule', 3.5); } }
+      else if (atPump) {
         const add = Math.min(1 - b.fuel, dt * 6 / (this.busDef.tank || 250)); // ~6 L/s high-flow diesel nozzle (time-compressed)
         b.fuel += add; g.outFuel = false;
         const cost = add * (this.busDef.tank || 250) * DIESEL;
@@ -686,7 +709,9 @@ export class Game {
       if (inside) {
         const still = Math.abs(b.v) < 0.3;
         // fuel
-        if (still && ds > P.pump.s0 - P.s && ds < P.pump.s1 - P.s && d > P.pump.d0 && d < P.pump.d1 && b.fuel < 0.999) {
+        const atPump = still && ds > P.pump.s0 - P.s && ds < P.pump.s1 - P.s && d > P.pump.d0 && d < P.pump.d1 && b.fuel < 0.999;
+        if (atPump && (b.engineOn || b.crank > 0)) { if (!P.engTip) { P.engTip = true; this.toast('⛽ Switch the engine OFF to refuel (⏻ button / X)', 3.5); } }
+        else if (atPump) {
           const add = Math.min(1 - b.fuel, dt * 0.12);
           b.fuel += add; g.outFuel = false;
           if (career) { const cost = add * (this.busDef.tank || 250) * DIESEL; this.store.d.money -= cost; g.fuelCost += cost; }
@@ -1033,7 +1058,7 @@ export class Game {
     this.sun.position.copy(bus.position).add(this.sunOff); this.sun.target.position.copy(bus.position);
     if (this.road.sea) this.road.sea.position.y = 0.5 + Math.sin(this.g.t * 0.6) * 0.08;
     // audio
-    this.audio.update(b.rpm, inp.throttle, Math.abs(b.v) * 3.6, this.weather === 'rain', b.offroad, false);
+    this.audio.update(b.rpm, b.engineOn ? inp.throttle : 0, Math.abs(b.v) * 3.6, this.weather === 'rain', b.offroad, false, b.engineOn ? 1 : Math.min(1, b.rpm / 700));
     this.audio.horn(inp.horn, this.store.d.horn);
     b.horn = inp.horn;
   }
