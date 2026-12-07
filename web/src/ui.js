@@ -6,6 +6,7 @@ import { placePhoto, summary } from './photos.js';
 import { CITIES, BORDERS, BORDER_KINDS, crossings, neighbours, buildRoute, ROAD_CHOICES } from './geo.js';
 import { NavMap, MAP_STYLES, nextStyle, drawCompass, drawScale } from './map.js';
 import { Controls, shortName } from './controls.js';
+import { pace, haltCount } from './store.js';
 
 const $ = (sel, el = document) => el.querySelector(sel);
 const h = (html) => { const t = document.createElement('template'); t.innerHTML = html.trim(); return t.content.firstElementChild; };
@@ -108,23 +109,25 @@ export class UI {
           ${this.seg('Time', 'time', TIMES, this.trip.time)}
           ${this.busSeg()}
         </div>
+        ${this.journeyHTML(false)}
         <div class="row"><button class="big primary" id="plan"><b>🧭 Plan a custom route</b><small>Any towns in ${c.name}${neighbours(this.store.d.country).length ? ' or across the border to ' + neighbours(this.store.d.country).map((k) => COUNTRIES[k].flag + ' ' + COUNTRIES[k].name).join(', ') : ''}</small></button></div>
         ${this.myRoutes().length ? `<h4 class="sub">My routes</h4><div class="cards routes">${this.myRoutes().map((r) => { const rt = ROAD_TYPES[r.road]; const best = d.best[r.id] || 0; const tot = r.km[r.km.length - 1]; return `
           <div class="card route custom" data-cid="${esc(r.id)}" role="button" tabindex="0">
             <div class="rt-ico">${r.border ? BORDER_KINDS[r.border.kind].icon : rt.icon}</div>
             <b>${COUNTRIES[r.fromCountry].flag} ${esc(r.from)} → ${COUNTRIES[r.toCountry].flag} ${esc(r.to)}</b>
-            <small>${rt.name} · ${r.stops.length} stops · ${tot} km · ~${tripTime(tot * (+this.store.d.settings.trip || 1), rt)}${r.border ? ' · border ' + esc(r.border.name) : ''}</small>
+            <small>${rt.name} · ${r.stops.length} stops · ${tot} km · ${this.paceTxt(tot, rt, r.road)}${r.border ? ' · border ' + esc(r.border.name) : ''}</small>
             <span class="stars">${stars(best)}</span><button class="del" data-del="${esc(r.id)}" title="Delete route">✕</button>
           </div>`; }).join('')}</div><h4 class="sub">Classic routes</h4>` : ''}
         <div class="cards routes">${c.routes.map((r) => { const rt = ROAD_TYPES[r.road]; const best = d.best[r.id] || 0; return `
           <button class="card route" data-id="${r.id}">
             <div class="rt-ico">${rt.icon}</div>
             <b>${r.from} → ${r.to}</b>
-            <small>${rt.name} · ${r.stops.length} stops · ${r.km[r.km.length - 1]} km · ~${tripTime(r.km[r.km.length - 1] * (+this.store.d.settings.trip || 1), rt)} · limit ${rt.limit}</small>
+            <small>${rt.name} · ${r.stops.length} stops · ${r.km[r.km.length - 1]} km · ${this.paceTxt(r.km[r.km.length - 1], rt, r.road)} · limit ${rt.limit}</small>
             <small class="desc">${rt.desc}</small>
             <span class="stars">${stars(best)}</span>
           </button>`; }).join('')}</div></div>`);
     this.wireSeg(el, this.trip);
+    this.wireJourney(el);
     $('#ctry', el).onclick = () => { this.click(); this.countryPick(() => this.career()); };
     $('#plan', el).onclick = () => { this.click(); this.planner(); };
     el.querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', (e) => {
@@ -187,7 +190,7 @@ export class UI {
         : B.kind === 'open' ? `<ol class="steps"><li>🏁 Cross the border line — Indian and Nepali citizens need no visa</li><li>🛃 <b>ID check + ${B.into === 'nepal' ? 'Bhansar vehicle permit (Nepal customs)' : 'Indian customs vehicle entry'}</b> — stop at the barrier, papers checked, ${this.fmt(B.fee)} for the bus</li></ol>`
         : `<ol class="steps"><li>🇪🇺 Schengen internal border — no passport control, slow to 30 km/h through the old post</li><li>👮 Police may wave the coach in for a spot check of documents${B.fee ? ` · ${B.name.includes('Tunnel') ? 'tunnel' : 'transit'} toll ${this.fmt(B.fee)}` : ''}</li></ol>`;
       sum.innerHTML = `
-        <p><b>${COUNTRIES[R.fromCountry].flag} ${esc(R.from)} → ${COUNTRIES[R.toCountry].flag} ${esc(R.to)}</b> · ${rt.icon} ${rt.name} · <b>${tot} km</b> · ~${tripTime(tot * (+d.settings.trip || 1), rt)}${+d.settings.trip < 1 ? ` (Trip length ${Math.round(d.settings.trip * 100)}%)` : ''}${R.km[R.km.length - 1] > 150 ? ' · 🍽⛽ meal halt' : ''}</p>
+        <p><b>${COUNTRIES[R.fromCountry].flag} ${esc(R.from)} → ${COUNTRIES[R.toCountry].flag} ${esc(R.to)}</b> · ${rt.icon} ${rt.name} · <b>${tot} km</b> · ${this.paceTxt(tot, rt, R.road)}${(() => { const n = haltCount(d.settings, tot, R.road); return n ? ` · 🍽⛽ ${n} food/fuel halt${n > 1 ? 's' : ''}` : ''; })()}</p>
         <p>⛽ ${BUSES.find((b) => b.id === d.bus).name}: ${BUSES.find((b) => b.id === d.bus).tank} L tank ≈ ${Math.round(BUSES.find((b) => b.id === d.bus).tank / (BUSES.find((b) => b.id === d.bus).tank > 300 ? 30 : BUSES.find((b) => b.id === d.bus).tank < 150 ? 17 : 36) * 100)} km range · ${Math.max(1, Math.round(tot / 90))} fuel depot${Math.round(tot / 90) > 1 ? 's' : ''} on the way · diesel ≈ ${this.fmt(Math.round(tot * (BUSES.find((b) => b.id === d.bus).tank > 300 ? 0.30 : 0.36) * 92))}</p>
         <p class="stops">${R.stops.map((n, i) => `<span>${esc(n)} <small>${R.km[i]} km</small></span>`).join(' → ')}</p>
         ${B ? `<div class="border-box"><p>${BORDER_KINDS[B.kind].icon} <b>${esc(B.name)}</b> at km ${B.km} — ${esc(B.note)}</p>${steps}
@@ -232,6 +235,65 @@ export class UI {
     const d = this.store.d;
     return `<div class="seg"><label>Bus</label><div>${BUSES.filter((b) => d.owned.includes(b.id)).map((b) => `<button data-bus="${b.id}" class="${b.id === d.bus ? 'on' : ''}">${b.name}</button>`).join('')}</div></div>`;
   }
+  // ------------------------------------------------------------ journey pace (distance + clock speed-up, food/fuel halts)
+  paceTxt(km, rt, road) {
+    const P = pace(this.store.d.settings), real = tripMin(km, rt), drive = real / P.distX, clock = drive * P.timeX;
+    const txt = P.distX === 1 && P.timeX === 1 ? `~${fmtMin(real)}` : `🚌 drive ~${fmtMin(drive)} · 🕒 ${fmtMin(clock)} on the clock`;
+    return `<span class="pt" data-km="${km}" data-road="${road || ''}">${txt}</span>`;
+  }
+  journeyHTML(inSettings) {
+    const s = this.store.d.settings, P = pace(s), H = s.halts == null ? 'auto' : String(s.halts);
+    const b = (k, v, n, on) => `<button data-jk="${k}" data-jv="${v}" class="${on ? 'on' : ''}">${n}</button>`;
+    return `<details class="journey"${inSettings || this.jOpen ? ' open' : ''}><summary>⏱ <b>Journey pace &amp; halts</b> <span class="jsum" id="jsum">${this.jSummary()}</span></summary>
+      <div class="opts">
+        <div class="seg"><label>Distance speed-up</label><div>${[1, 5, 10, 20, 50].map((v) => b('distX', v, v === 1 ? '📏 Real' : '×' + v, P.distX === v)).join('')}
+          <input type="range" min="1" max="50" step="1" value="${P.distX}" data-jr="distX"><b class="jval" id="jdx">×${P.distX}</b></div></div>
+        <p class="hint" id="jdh"></p>
+        <div class="seg"><label>Clock speed-up</label><div>${b('timeX', 'auto', '🔗 Auto (= distance)', P.auto)}${[1, 5, 10, 30, 60].map((v) => b('timeX', v, '×' + v, !P.auto && P.timeX === v)).join('')}
+          <input type="range" min="1" max="60" step="1" value="${P.timeX}" data-jr="timeX"><b class="jval" id="jtx">×${P.timeX}</b></div></div>
+        <p class="hint" id="jth"></p>
+        <div class="seg"><label>Food &amp; fuel halts</label><div>${[['auto', '🔁 Auto'], ['off', 'Off'], ['1', '1'], ['2', '2'], ['3', '3'], ['4', '4'], ['6', '6']].map(([v, n]) => b('halts', v, n, H === v)).join('')}</div></div>
+        <div class="seg"><label>Halt break</label><div>${[[20, '20 s'], [45, '45 s'], [90, '90 s'], [180, '3 min']].map(([v, n]) => b('brk', v, n, +s.brk === v)).join('')}</div></div>
+        <p class="hint" id="jhh"></p>
+      </div></details>`;
+  }
+  jSummary() {
+    const s = this.store.d.settings, P = pace(s), H = s.halts == null ? 'auto' : s.halts;
+    return `${P.distX === 1 ? 'real km' : 'distance ×' + P.distX} · clock ×${P.timeX}${P.auto && P.distX > 1 ? ' (auto)' : ''} · halts ${H === 'auto' ? 'auto' : H}`;
+  }
+  wireJourney(el) {
+    const s = this.store.d.settings;
+    const det = el.querySelector('details.journey'); if (!det) return;
+    det.addEventListener('toggle', () => { this.jOpen = det.open; });
+    const refresh = () => {
+      const P = pace(s), q = (id) => el.querySelector('#' + id);
+      q('jdx').textContent = '×' + P.distX; q('jtx').textContent = '×' + P.timeX; q('jsum').textContent = this.jSummary();
+      el.querySelector('[data-jr="distX"]').value = P.distX; el.querySelector('[data-jr="timeX"]').value = P.timeX;
+      el.querySelectorAll('[data-jk]').forEach((x) => {
+        const k = x.dataset.jk, v = x.dataset.jv;
+        x.classList.toggle('on', k === 'timeX' ? (v === 'auto' ? P.auto : !P.auto && +v === P.timeX) : k === 'distX' ? +v === P.distX : k === 'halts' ? String(s.halts == null ? 'auto' : s.halts) === v : +s.brk === +v);
+      });
+      const rt = ROAD_TYPES.highway, km = 145, real = tripMin(km, rt), drive = real / P.distX;
+      q('jdh').textContent = P.distX === 1 ? 'Every kilometre is real: a 145 km highway trip is ~145 km of driving.'
+        : `1 km you drive = ${P.distX} km of the real route. A 145 km highway trip becomes ~${(km / P.distX).toFixed(km / P.distX < 10 ? 1 : 0)} km (~${fmtMin(drive)} at the wheel). Stops, fares, fuel use and HUD distances stay in real km.`;
+      q('jth').textContent = P.timeX === 1 ? 'The clock runs in real time; timetable and breaks are what you actually wait.'
+        : `The in-game clock and timetable run ${P.timeX}× faster than real time: that trip shows ~${fmtMin(drive * P.timeX)} on the clock.${P.timeX === P.distX ? ' Matches the distance speed-up, so arrival times look real.' : P.timeX > P.distX ? ' Faster than the distance speed-up: the clock shows a longer trip than in real life.' : ' Slower than the distance speed-up: the clock shows a shorter trip than in real life.'} Being on time is judged on your driving either way.`;
+      const n = haltCount(s, km, 'highway'), cm = Math.round((+s.brk || 45) * P.timeX / 60);
+      q('jhh').textContent = n === 0 ? 'No food or fuel halts (roadside fuel stations remain, about every 90 km).'
+        : `Highway plaza with a food court and fuel pumps: ${s.halts === 'auto' || s.halts == null ? 'one on every intercity route, +1 per 250 km' : n + ' per route'}. Refuel, park and open the doors for a ${+s.brk || 45} s break${P.timeX > 1 && cm >= 1 ? ` (${cm} min on the clock)` : ''}. Halts are part of the timetable; skipping one costs a fine.`;
+      el.querySelectorAll('.pt').forEach((x) => { const r = ROAD_TYPES[x.dataset.road]; if (r) x.outerHTML = this.paceTxt(+x.dataset.km, r, x.dataset.road); });
+    };
+    const set = (k, v) => {
+      if (k === 'halts' || k === 'timeX') s[k] = v === 'auto' || v === 'off' ? v : +v; else s[k] = +v;
+      this.store.save(); refresh();
+    };
+    el.querySelectorAll('[data-jk]').forEach((x) => x.addEventListener('click', (e) => { e.preventDefault(); this.click(); set(x.dataset.jk, x.dataset.jv); }));
+    el.querySelectorAll('[data-jr]').forEach((x) => {
+      x.addEventListener('input', () => { el.querySelector(x.dataset.jr === 'distX' ? '#jdx' : '#jtx').textContent = '×' + x.value; });
+      x.addEventListener('change', () => set(x.dataset.jr, x.value));
+    });
+    refresh();
+  }
   seg(label, key, obj, cur) {
     return `<div class="seg"><label>${label}</label><div>${Object.entries(obj).map(([k, v]) => `<button data-k="${key}" data-v="${k}" class="${k === cur ? 'on' : ''}">${v.icon || ''} ${v.name}</button>`).join('')}</div></div>`;
   }
@@ -263,8 +325,10 @@ export class UI {
           ${this.busSeg()}
         </div>
         <p class="hint" id="rdesc"></p>
+        ${this.journeyHTML(false)}
         <button class="big primary go" id="go"><b>▶ Drive</b></button></div>`);
     this.wireSeg(el, f);
+    this.wireJourney(el);
     const upd = () => { const r = ROAD_TYPES[f.road]; $('#rdesc', el).textContent = `${r.icon} ${r.name}: ${r.desc} · speed limit ${r.limit} km/h · ${COUNTRIES[f.country].name} drives on the ${COUNTRIES[f.country].side}`; };
     el.addEventListener('click', upd); upd();
     $('#go', el).onclick = () => {
@@ -394,7 +458,7 @@ export class UI {
         ${o('units', { label: 'Units', v: [['kmh', 'km/h'], ['mph', 'mph']] })}
         ${o('mirrors', { label: 'Rear-view mirrors', v: [['true', 'On (all views)'], ['false', 'Off']] })}
         ${o('photos', { label: 'Real photos', v: [['true', '📷 On (online, Wikimedia)'], ['false', 'Off']] })}
-        ${o('trip', { label: 'Trip length', v: [['1', '📏 Real km'], ['0.5', '½'], ['0.25', '¼'], ['0.1', '⚡ Quick']] })}
+        ${this.journeyHTML(true)}
         ${o('density', { label: 'Career traffic', v: [['low', 'Light'], ['med', 'Normal'], ['high', 'Heavy']] })}
         ${o('drive', { label: 'Driving side', v: [['auto', 'By country'], ['left', 'Keep left'], ['right', 'Keep right']] })}
         ${o('volume', { label: 'Volume', v: [['0', 'Mute'], ['0.4', 'Low'], ['0.8', 'Normal'], ['1.2', 'Loud']] })}
@@ -414,6 +478,7 @@ export class UI {
       if ((k === 'res' || k === 'quality') && this.game) { const ri = document.getElementById('resinfo'); if (ri) ri.textContent = resHint(this.game); }
       b.parentElement.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b));
     });
+    this.wireJourney(el);
     $('#bk', el).onclick = () => { this.click(); if (fromPause) { this.hud0(); this.game.paused = true; this.togglePause(true); } else this.menu(); };
     $('#reset', el).onclick = () => { if (confirm('Reset all money, buses and progress?')) { this.store.reset(); this.menu(); } };
     $('#padset', el).onclick = () => { this.click(); this.padSetup(fromPause); };
@@ -435,7 +500,8 @@ export class UI {
         <p><b>Custom routes:</b> Career → 🧭 Plan a custom route: pick real towns (plus up to 3 via towns) inside your country or across a land border. Distances come from real geography.</p>
         <p><b>Borders:</b> 🛂 full posts (India–Bangladesh, USA–Canada/Mexico): stop at each barrier, open the doors for immigration and customs, pay the border charges. 🛃 India–Nepal: ID check + vehicle customs permit. 🇪🇺 Schengen: no passport control, slow to 30 km/h, police may stop you. A one-off cross-border route permit is needed outside Schengen. Running a control means a heavy fine.</p>
         <p><b>Fuel:</b> the HUD shows litres left, consumption (L/100 km) and range to empty. Below the 15 % reserve you get an alert with the distance to the next pump; fuel stations are about every 90 km.</p>
-        <p><b>Long routes:</b> a mandatory 🍽⛽ food and fuel halt — pull into the highway plaza, refuel at the pumps, park and open the doors for the break. Skipping it costs a fine and passenger comfort.</p>
+        <p><b>Food &amp; fuel halts:</b> every intercity route has a 🍽⛽ highway plaza halt by default (more on long routes; set the number and break length under <b>Journey pace &amp; halts</b>). Pull in, refuel at the pumps, park and open the doors for the break. Skipping it costs a fine and passenger comfort.</p>
+        <p><b>Journey pace:</b> <b>Distance speed-up</b> ×1–×50 shrinks the drive (1 km driven = N km of route; HUD, fares and fuel stay in real km). <b>Clock speed-up</b> makes the in-game clock and timetable run faster; Auto matches the distance so arrival times look real.</p>
         <p><b>India tips:</b> honk at cows and they move · slow down for speed breakers · toll plazas open when you roll in below 20 km/h · drive on the LEFT.</p>
       </div></div>`);
   }
@@ -770,18 +836,19 @@ export class UI {
     if (stp) {
       const dist = Math.max(0, stp.s - b.s);
       const late = g.t - game.sched[g.nextStop];
-      const due = game.cfg.mode === 'career' && g.nextStop > 0 ? (late > 0 ? ` <em class="bad">late ${fmtT(late)}</em>` : ` <em class="ok">due ${fmtT(-late)}</em>`) : '';
+      const tx = game.timeX || 1, dueAt = g.clockH + (game.sched[g.nextStop] - g.t) * tx / 3600;
+      const due = game.cfg.mode === 'career' && g.nextStop > 0 ? (late > 0 ? ` <em class="bad">late ${fmtT(late * tx)}</em>` : ` <em class="ok">due ${fmtClock(dueAt)}</em>`) : '';
       const done = g.boarding && g.boarding.done;
       const action = Math.abs(stp.s - b.s) < 11 ? (done ? (b.doors ? ' · 🚪 tap to close doors' : ' · ✅ doors closed — drive on') : b.doors ? ' · boarding…' : ' · 🚪 tap to open doors') : '';
-      $('#next', E).innerHTML = `🚏 ${esc(stp.name)} · ${dist < 1000 ? Math.round(dist) + ' m' : (dist / 1000).toFixed(1) + ' km'}${due}${action}`;
+      $('#next', E).innerHTML = `🚏 ${esc(stp.name)} · ${routeDist(dist, game)}${due}${action}`;
     } else $('#next', E).textContent = '🏁 Route complete';
     // mandatory food + fuel halt
     const P = game.world.plazas.find((q) => !q.passed && q.mandatory), bk = $('#brk', E);
     if (P && P.s - b.s < 10000) {
       const ds = P.s - b.s, near = Math.abs(ds) < 70;
       const fuelTxt = P.fuelled ? '⛽ ✔' : `⛽ ${Math.round(b.fuel * 100)}%`;
-      const brkTxt = P.done ? '🍽 ✔' : near && P.brk > 0 ? `🍽 ${Math.ceil(20 - P.brk)} s` : '🍽 break';
-      bk.innerHTML = near ? `${esc(P.name)} · ${brkTxt} · ${fuelTxt}${!P.done && !b.doors && Math.abs(b.v) < 0.3 ? ' · 🚪 open doors' : ''}` : `🍽⛽ Halt: ${esc(P.name)} · ${ds < 1000 ? Math.round(ds) + ' m' : (ds / 1000).toFixed(1) + ' km'}`;
+      const brkTxt = P.done ? '🍽 ✔' : near && P.brk > 0 ? `🍽 ${Math.ceil(game.breakS - P.brk)} s` : '🍽 break';
+      bk.innerHTML = near ? `${esc(P.name)} · ${brkTxt} · ${fuelTxt}${!P.done && !b.doors && Math.abs(b.v) < 0.3 ? ' · 🚪 open doors' : ''}` : `🍽⛽ Halt: ${esc(P.name)} · ${routeDist(ds, game)}`;
       bk.style.display = '';
     } else bk.style.display = 'none';
     const lim = game.road.def.limit;
@@ -1014,8 +1081,20 @@ export class UI {
 function resHint(g) { return `Rendering at ${g && g.renderInfo ? g.renderInfo : '—'} px (max your GPU allows). Native uses every pixel of your screen; 4K / 8K render above it and scale down (supersampling) for the sharpest image, but are heavy on phones. Auto keeps it smooth. Ultra adds shadows and denser scenery.`; }
 function esc(s) { return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]); }
 function stars(v) { v = Math.max(0, Math.min(5, v)); let s = ''; for (let i = 1; i <= 5; i++) s += v >= i ? '★' : v >= i - 0.5 ? '⯪' : '☆'; return `<span class="st">${s}</span>`; }
+// distance along the road as the passengers' route sees it: real km (driven metres x distance speed-up); close by, driven metres
+function routeDist(m, game) {
+  if (m < 400) return Math.round(m) + ' m';
+  const km = m * (game.distX || 1) / 1000;
+  return (km < 10 ? km.toFixed(1) : Math.round(km)) + ' km';
+}
+function fmtClock(h) { h = ((h % 24) + 24) % 24; return String(Math.floor(h)).padStart(2, '0') + ':' + String(Math.floor((h % 1) * 60)).padStart(2, '0'); }
 function fmtT(t) { t = Math.max(0, Math.round(t)); return Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0'); }
 
+function tripMin(km, rt) {
+  const avg = rt.limit * (['ghat', 'snow', 'village', 'city'].some((k) => rt.name.toLowerCase().includes(k === 'ghat' ? 'mountain' : k === 'snow' ? 'snow' : k)) ? 0.5 : 0.72);
+  return (km / avg) * 60 + 2;
+}
+function fmtMin(m) { m = Math.max(1, Math.round(m)); return m < 60 ? m + ' min' : Math.floor(m / 60) + ' h ' + (m % 60) + ' min'; }
 function tripTime(km, rt) {
   const avg = rt.limit * (['ghat', 'snow', 'village', 'city'].some((k) => rt.name.toLowerCase().includes(k === 'ghat' ? 'mountain' : k === 'snow' ? 'snow' : k)) ? 0.5 : 0.72);
   const m = Math.round((km / avg) * 60 + 2);

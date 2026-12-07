@@ -12,6 +12,7 @@ import { FUEL } from './fuel.js';
 import { Traffic } from './traffic.js';
 import { ROAD_TYPES, BUSES, WEATHERS, TIMES, routeKm, DIESEL, RESERVE, CRITICAL } from './data.js';
 import { Streamer, rebase } from './stream.js';
+import { pace, haltCount } from './store.js';
 import { rng, hashStr, clamp, lerp, MOBILE, canvasTex, setTexQuality, texScale } from './util.js';
 
 const G = 9.81;
@@ -128,8 +129,9 @@ export class Game {
     setVehicleQuality(set.quality); setTexQuality(texScale(set.quality));
     const route = cfg.route || { from: 'Depot', to: 'Terminus', stops: ['Depot', 'Market', 'Junction', 'Temple Road', 'Terminus'] };
     this.route = route;
-    // real distances: stop positions from the route's km table (scaled by the Trip length setting)
-    const scale = clamp(+set.trip || 1, 0.05, 1);
+    // real distances from the route's km table, compressed by the Journey pace "distance speed-up" (1 km driven = distX route km)
+    const PACE = pace(set), scale = PACE.scale;
+    this.distX = PACE.distX; this.timeX = PACE.timeX; this.breakS = clamp(+set.brk || 45, 10, 600);
     const kms = routeKm(route, cfg.roadType, seed);
     const span = kms[kms.length - 1];
     let stopS = kms.map((k) => 70 + k * 1000 * scale);
@@ -145,25 +147,30 @@ export class Game {
       if (k > 0) borderS = clamp(borderS, stopS[k - 1] + Math.min(900, (stopS[k] - stopS[k - 1]) * 0.35), stopS[k] - Math.min(900, (stopS[k] - stopS[k - 1]) * 0.35));
     }
     this.borderS = borderS;
-    // long routes (150 km+): a mandatory food + fuel halt at a highway plaza roughly every 250 km, kept clear of stops
+    // food + fuel halts (highway plazas): by default one on every intercity route (+1 per 250 km), count set in Journey pace.
+    // Each is placed near an even split of the route, nudged until it is clear of stops, termini, the border post and other halts.
+    const first = stopS[0], last = stopS[stopS.length - 1];
+    const spot = (target, ok, lo, hi) => { // nearest valid position to target, searching outwards
+      for (let o = 0; o < length; o += 60) for (const x of o ? [target + o, target - o] : [target]) if (x >= lo && x <= hi && ok(x)) return x;
+      return null;
+    };
     const plazaS = [];
-    if (span >= 150) {
-      const n = Math.max(1, Math.round(span / 250)), gap = Math.max(700, 3000 * scale);
-      for (let k = 0; k < n; k++) {
-        let ps = length * (k + 1) / (n + 1);
-        for (let t = 0; t < 12 && (stopS.some((s) => Math.abs(s - ps) < gap) || (borderS && Math.abs(borderS - ps) < gap + 1200)); t++) ps += gap * 0.5;
-        if (ps < length - 1500) plazaS.push(ps);
-      }
+    const nH = haltCount(set, span, cfg.roadType), pClr = PLZ.half + 200;
+    for (let k = 0; k < nH; k++) {
+      const ps = spot(first + (last - first) * (k + 1) / (nH + 1), (x) => stopS.every((q) => Math.abs(q - x) > pClr + (q === first || q === last ? TERM.half : 0))
+        && (!borderS || Math.abs(borderS - x) > PLZ.half + 1300) && plazaS.every((q) => Math.abs(q - x) > PLZ.half * 2 + 300), first + 400, last - 300);
+      if (ps != null) plazaS.push(ps);
     }
-    this.plazaS = plazaS;
-    // fuel: one station mid-route on short trips, one roughly every 90 km on long ones
+    plazaS.sort((a, c) => a - c);
+    this.plazaS = plazaS; this.haltsShort = nH - plazaS.length; // requested halts that did not fit between the stops
+
+    // fuel stations: about every 90 route km (at least one), but never closer than ~1.6 km of driving apart
     const fuelS = [];
-    const nf = Math.max(1, Math.round(span / 90)); // a depot about every 90 route km, like highway fuel stations
+    const nf = Math.max(1, Math.min(Math.round(span / 90), Math.floor((last - first) / 1600)));
     for (let k = 0; k < nf; k++) {
-      let fs = length * ((k + 0.5) / nf);
-      if (nf === 1) fs = (stopS[Math.floor(stopS.length / 2)] + stopS[Math.floor(stopS.length / 2) - 1]) / 2;
-      for (let t = 0; t < 10 && (plazaS.some((p) => Math.abs(p - fs) < 2000) || (borderS && Math.abs(borderS - fs) < 1500) || (nf > 1 && stopS.some((q) => Math.abs(q - fs) < 500))); t++) fs += 700;
-      fuelS.push(fs);
+      const fs = spot(first + (last - first) * (k + 0.5) / nf, (x) => stopS.every((q) => Math.abs(q - x) > FUEL.half + 200 + (q === first || q === last ? TERM.half : 0))
+        && plazaS.every((q) => Math.abs(q - x) > PLZ.half + FUEL.half + 250) && (!borderS || Math.abs(borderS - x) > 1500) && fuelS.every((q) => Math.abs(q - x) > 600), first + 300, last - 300);
+      if (fs != null) fuelS.push(fs);
     }
     road.flats = terminusSpots(road).map((s) => ({ s, half: TERM.half, depth: TERM.depth, side: road.fwdSign }))
       .concat(plazaS.map((s) => ({ s, half: PLZ.half, depth: PLZ.depth, side: road.fwdSign })))
@@ -211,7 +218,7 @@ export class Game {
       wrongT: 0, speedT: 0, finished: false, hits: 0, lightsWarned: false, cash: 0, ontime: 0, late: 0, missed: 0,
     };
     const avg = typeDef.limit / 3.6 * (['ghat', 'snow', 'village', 'city'].includes(cfg.roadType) ? 0.42 : 0.55);
-    this.sched = this.world.stops.map((s, k) => 25 + (s.s - this.world.stops[0].s) / avg + k * 38 + 75 * this.plazaS.filter((p) => p < s.s).length + (this.borderS && this.borderS < s.s ? borderTime(route.border.kind) : 0));
+    this.sched = this.world.stops.map((s, k) => 25 + (s.s - this.world.stops[0].s) / avg + k * 38 + (this.breakS + 55) * this.plazaS.filter((p) => p < s.s).length + (this.borderS && this.borderS < s.s ? borderTime(route.border.kind) : 0));
     // waiting passengers
     const R = rng(seed + 99);
     this.people = [];
@@ -236,6 +243,7 @@ export class Game {
     this.toast(`${route.from} → ${route.to}`, 3);
     if (this.b.damage >= 70) this.toast('Your bus is badly damaged — repair it in the Garage', 4, 'bad');
     this.toast(this.cfg.mode === 'career' ? 'Open the doors (O / 🚪) to board passengers, then leave the bus stand by the EXIT gate' : 'Free drive — pull out of Platform 1 and leave by the EXIT gate', 5);
+    if (this.haltsShort > 0) setTimeout(() => this.toast(`🍽⛽ Only ${this.plazaS.length} of ${this.plazaS.length + this.haltsShort} food/fuel halts fit between the stops at distance ×${this.distX} — lower the distance speed-up for more`, 5), 5500);
   }
 
   addDoor() {
@@ -486,6 +494,8 @@ export class Game {
   }
 
   // on shortened trips fuel burns faster so the tank still matters
+  // break length as the passengers experience it (clock time) and as you wait (real time)
+  breakMsg() { const cm = Math.round(this.breakS * (this.timeX || 1) / 60); return (this.timeX || 1) > 1 && cm >= 1 ? `${cm}-min break (${this.breakS} s)` : `${this.breakS} s break`; }
   tripScaleFuel() { return Math.max(0.1, this.tripScale || 1); }
 
   // sample the bus outline in road space against the bus-stand obstacles
@@ -534,7 +544,7 @@ export class Game {
   // ---------------------------------------------------------------- gameplay
   gameplay(dt) {
     const b = this.b, g = this.g, road = this.road, W = this.world, inp = this.ui.input;
-    g.t += dt; g.clockH = (g.clockH + dt / 3600) % 24;
+    g.t += dt; g.clockH = (g.clockH + dt * (this.timeX || 1) / 3600) % 24;
     if (g.crashCd > 0) g.crashCd -= dt;
     const kmh = Math.abs(b.v) * 3.6, limit = road.def.limit;
     const career = this.cfg.mode === 'career';
@@ -671,7 +681,7 @@ export class Game {
       const ds = b.s - P.s;
       if (P.passed) continue;
       if (P.tip === 0 && ds > -PLZ.half - 2200 && ds < -PLZ.half - 300) { P.tip = 1; this.toast(`🍽⛽ Mandatory halt in 2 km: ${P.name} — food break + refuel`, 5); }
-      if (P.tip < 2 && ds > -PLZ.half - 300 && ds < -PLZ.gate1) { P.tip = 2; this.toast(`Turn ${this.lht ? 'left' : 'right'} into ${P.name}: refuel at the pumps, then park and open the doors for a ${PLZ.break} s break`, 5); }
+      if (P.tip < 2 && ds > -PLZ.half - 300 && ds < -PLZ.gate1) { P.tip = 2; this.toast(`Turn ${this.lht ? 'left' : 'right'} into ${P.name}: refuel at the pumps, then park and open the doors for a ${this.breakMsg()}`, 5); }
       const inside = ds > -PLZ.half + 2 && ds < PLZ.half - 2 && d > P.front + 1.5;
       if (inside) {
         const still = Math.abs(b.v) < 0.3;
@@ -688,11 +698,11 @@ export class Game {
           if (P.brk === 0) {
             const n = Math.min(g.pax.length, 8);
             for (let k = 0; k < n; k++) setTimeout(() => this.walkTo(P.diner, false), k * 350);
-            this.toast(`Passengers off for ${this.cfg.country.autos ? 'chai and snacks' : 'a meal'} — ${PLZ.break} s break`, 3);
+            this.toast(`Passengers off for ${this.cfg.country.autos ? 'chai and snacks' : 'a meal'} — ${this.breakMsg()}`, 3);
             this.audio.air();
           }
           P.brk += dt;
-          if (P.brk >= PLZ.break) {
+          if (P.brk >= this.breakS) {
             P.done = true;
             const n = Math.min(g.pax.length, 8);
             for (let k = 0; k < n; k++) setTimeout(() => this.walkTo(P.diner, true), k * 350);
