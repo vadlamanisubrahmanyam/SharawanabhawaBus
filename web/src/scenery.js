@@ -4,6 +4,7 @@ import { rng, canvasTex, clamp } from './util.js';
 import { DS, CHUNK } from './road.js';
 import { buildTerminus, inTerminus } from './terminus.js';
 import { buildPlaza, plazaName, PLZ } from './plaza.js';
+import { buildFuelStation } from './fuel.js';
 
 const lam = (c, o = {}) => new THREE.MeshLambertMaterial({ color: c, ...o });
 const box = (w, h, d, m) => new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m);
@@ -54,7 +55,7 @@ export function buildScenery(scene, road, ctx) {
   const { quality, country, route, seed, india } = ctx;
   const R0 = rng(seed * 7 + 3);
   const H = road.H, biome = road.def.biome, total = road.total;
-  const dens = quality === 'low' ? 0.45 : quality === 'high' ? 1.25 : 0.8;
+  const dens = quality === 'low' ? 0.45 : quality === 'ultra' ? 1.45 : quality === 'high' ? 1.25 : 0.8;
   const tmp = {};
   const free = (x, z, clear) => Math.sqrt(road.nearest(x, z).d2) > H + clear;
   const ground = (x, z) => road.terrainH(x, z);
@@ -97,7 +98,10 @@ export function buildScenery(scene, road, ctx) {
     out.stops.push({ s, name, ...st });
   });
   const fuelS = ctx.fuelS || [(out.stops[Math.floor(nStops / 2)].s + out.stops[Math.floor(nStops / 2) - 1].s) / 2];
-  for (const fs of fuelS) out.fuels.push({ s: fs, ...buildFuel(scene, road, fs, india) });
+  fuelS.forEach((fs, k) => {
+    out.fuels.push(buildFuelStation(scene, road, fs, { india, night: ctx.night, seed: seed + 900 + k * 13 }));
+    for (const [dist, lab] of [[1000, '1 km'], [300, '300 m']]) addSign(scene, road, fs - 24 - dist, signTex(['⛽ FUEL · SHOP · AIR', lab], '#1565c0', '#fff', 256, 128), 1.8);
+  });
   // highway food plazas (mandatory meal + fuel halt on long routes), with advance boards
   const plazaS = ctx.plazaS || [];
   plazaS.forEach((ps, k) => {
@@ -266,7 +270,7 @@ export function buildScenery(scene, road, ctx) {
         batch('lamp', 40).add(tmp.x - rx * sd * 2.3, y + ph - 0.1, tmp.z - rz * sd * 2.3, -tmp.h);
       }
     }
-    for (const k in B) B[k].build(grp, quality === 'high');
+    for (const k in B) B[k].build(grp, quality === 'high' || quality === 'ultra');
     // speed cameras, breakers, potholes in this chunk
     for (const cam of out.cameras) if (cam.s >= s0 && cam.s < s1) buildCamera(grp, road, cam.s);
     for (const br of out.breakers) if (br.s >= s0 && br.s < s1) buildBreaker(grp, road, br.s);

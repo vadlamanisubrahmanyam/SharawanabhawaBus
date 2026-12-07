@@ -384,13 +384,15 @@ export class UI {
     const el = this.screen(`
       <div class="panel"><div class="hdr"><button class="back" id="bk">←</button><h3>⚙️ Settings</h3></div>
       <div class="opts">
-        ${o('quality', { label: 'Graphics', v: [['low', 'Low'], ['med', 'Medium'], ['high', 'High + shadows']] })}
+        ${o('quality', { label: 'Graphics', v: [['low', 'Low'], ['med', 'Medium'], ['high', 'High'], ['ultra', '✨ Ultra + shadows']] })}
+        ${o('res', { label: 'Resolution', v: [['auto', 'Auto'], ['native', 'Native screen'], ['4k', '4K'], ['8k', '8K']] })}
+        <p class="hint" id="resinfo">${resHint(this.game)}</p>
         ${o('steer', { label: 'Steering', v: [['wheel', '🎡 Wheel'], ['buttons', '◀ ▶ Buttons'], ['tilt', '📱 Tilt'], ['joystick', '🕹️ Joystick'], ['slider', '↔ Slider'], ['mouse', '🖱️ Mouse']] })}
         <div class="seg"><label>Controllers</label><div><button id="padset">🎮 Gamepad &amp; steering wheel setup</button><button id="tiltcal">📱 Calibrate tilt (hold level)</button></div></div>
         ${o('cruise', { label: 'Cruise control', v: [['true', 'On (K)'], ['false', 'Off']] })}
         ${o('sens', { label: 'Steer sensitivity', v: [['0.6', 'Low'], ['1', 'Normal'], ['1.5', 'High']] })}
         ${o('units', { label: 'Units', v: [['kmh', 'km/h'], ['mph', 'mph']] })}
-        ${o('mirrors', { label: 'Live mirrors', v: [['true', 'On'], ['false', 'Off']] })}
+        ${o('mirrors', { label: 'Rear-view mirrors', v: [['true', 'On (all views)'], ['false', 'Off']] })}
         ${o('photos', { label: 'Real photos', v: [['true', '📷 On (online, Wikimedia)'], ['false', 'Off']] })}
         ${o('trip', { label: 'Trip length', v: [['1', '📏 Real km'], ['0.5', '½'], ['0.25', '¼'], ['0.1', '⚡ Quick']] })}
         ${o('density', { label: 'Career traffic', v: [['low', 'Light'], ['med', 'Normal'], ['high', 'Heavy']] })}
@@ -408,6 +410,8 @@ export class UI {
       const prevQ = s.quality; s[k] = v; this.store.save();
       if (k === 'volume') this.audio.setVolume(v);
       if (k === 'quality' && prevQ !== v && this.game) this.game.makeRenderer();
+      if (k === 'res' && this.game) { this.game.prScale = 1; this.game.resize(); }
+      if ((k === 'res' || k === 'quality') && this.game) { const ri = document.getElementById('resinfo'); if (ri) ri.textContent = resHint(this.game); }
       b.parentElement.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b));
     });
     $('#bk', el).onclick = () => { this.click(); if (fromPause) { this.hud0(); this.game.paused = true; this.togglePause(true); } else this.menu(); };
@@ -1005,6 +1009,7 @@ export class UI {
   }
 }
 
+function resHint(g) { return `Rendering at ${g && g.renderInfo ? g.renderInfo : '—'} px (max your GPU allows). Native uses every pixel of your screen; 4K / 8K render above it and scale down (supersampling) for the sharpest image, but are heavy on phones. Auto keeps it smooth. Ultra adds shadows and denser scenery.`; }
 function esc(s) { return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]); }
 function stars(v) { v = Math.max(0, Math.min(5, v)); let s = ''; for (let i = 1; i <= 5; i++) s += v >= i ? '★' : v >= i - 0.5 ? '⯪' : '☆'; return `<span class="st">${s}</span>`; }
 function fmtT(t) { t = Math.max(0, Math.round(t)); return Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0'); }

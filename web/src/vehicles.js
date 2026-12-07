@@ -14,7 +14,7 @@ const cached = (k, f) => { let m = MC.get(k); if (!m) { m = f(); MC.set(k, m); }
 const std = (o) => new THREE.MeshStandardMaterial(o);
 function paintMat(c, metallic, map) {
   const o = { color: map ? 0xffffff : c, map: map || null, metalness: metallic ? 0.55 : 0.06, roughness: metallic ? 0.34 : 0.24 };
-  return QUALITY === 'high' ? new THREE.MeshPhysicalMaterial({ ...o, clearcoat: 1, clearcoatRoughness: 0.07 }) : std(o);
+  return QUALITY === 'high' || QUALITY === 'ultra' ? new THREE.MeshPhysicalMaterial({ ...o, clearcoat: 1, clearcoatRoughness: 0.07 }) : std(o);
 }
 export const MAT = {
   paint: (c, metallic = false) => cached('paint' + c + QUALITY + metallic, () => paintMat(c, metallic)),
@@ -126,7 +126,7 @@ function shapeOf(cmds) {
 function extrudeSide(shapes, width, bev = 0.06, seg = 3) {
   const depth = Math.max(0.005, width - 2 * bev);
   const g = new THREE.ExtrudeGeometry(shapes, {
-    depth, bevelEnabled: bev > 0, bevelThickness: bev, bevelSize: bev * 0.9, bevelSegments: QUALITY === 'low' ? Math.min(2, seg) : seg, curveSegments: QUALITY === 'low' ? 6 : 12,
+    depth, bevelEnabled: bev > 0, bevelThickness: bev, bevelSize: bev * 0.9, bevelSegments: QUALITY === 'low' ? Math.min(2, seg) : seg, curveSegments: QUALITY === 'low' ? 6 : QUALITY === 'ultra' ? 18 : 12,
   });
   g.translate(0, 0, -depth / 2); g.rotateY(-Math.PI / 2);
   return g;

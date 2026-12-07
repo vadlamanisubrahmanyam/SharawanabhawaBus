@@ -270,7 +270,9 @@ export function buildBusInterior(def, liv, opts = {}) {
       ['Q', top, tall, top - th / 2, tall], ['Q', top - th, tall, top - th, tall - 0.08], ['L', -0.16 - th, 0.42], ['L', -0.12, 0.52 - cush - 0.02]]);
     return extrudeSide(shp, kind === 'coach' ? 0.45 : 0.42, kind === 'coach' ? 0.035 : 0.015, 2);
   })());
+  const seats = []; // passenger seat spots (for seated passenger figures)
   const addSeat = (x, z, kind, rot = 0) => {
+    seats.push({ x, y: 0, z, rot });
     const m = kind === 'coach' ? 'seat' : 'plastic';
     const cs = Math.cos(rot), sn = Math.sin(rot);
     const at = (lx, ly, lz) => [x + lx * cs + lz * sn, floorY + ly, z - lx * sn + lz * cs];
@@ -298,6 +300,8 @@ export function buildBusInterior(def, liv, opts = {}) {
       for (let z = z1; z - bl > cabinZ0 - 0.05; z -= bl + 0.04) {
         const cz = z - bl / 2;
         for (const [y, lvl] of [[yLow, 0], [yUp, 1]]) {
+          seats.push({ x: xc - (s === doorSide ? s * 0.22 : 0), y: y + 0.16 - floorY, z: cz, rot: 0, lie: true });
+          if (s === doorSide) seats.push({ x: xc + s * 0.22, y: y + 0.16 - floorY, z: cz, rot: 0, lie: true });
           P.box('wood', wid, 0.06, bl, [xc, y, cz]);
           P.box('mattress', wid - 0.06, 0.1, bl - 0.06, [xc, y + 0.08, cz]);
           P.box('blanket', wid - 0.08, 0.025, bl * 0.45, [xc, y + 0.14, cz - bl * 0.18]);
@@ -521,6 +525,7 @@ export function buildBusInterior(def, liv, opts = {}) {
     lamp2.position.set(drvX * 0.5, ceilE - 0.2, zf - 1.4); group.add(lamp2); } else lamp.intensity *= 1.4;
 
   return {
+    seats, floorY,
     group, steer: sw, wipers, gearLamps, door, eye,
     paxEye: sleeper ? new THREE.Vector3(drvSide * 0.2, floorY + 1.6, -L * 0.32) : new THREE.Vector3(doorSide * -(hi - 0.26), floorY + 1.2, -L * 0.15), // sleeper: standing in the aisle
   };

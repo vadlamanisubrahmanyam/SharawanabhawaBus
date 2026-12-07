@@ -254,7 +254,7 @@ export class Road {
   }
 
   tileSize() { return 400; }
-  tileCell(q) { return q === 'low' ? 13.33 : q === 'high' ? 6.67 : 8.89; }
+  tileCell(q) { return q === 'low' ? 13.33 : q === 'ultra' ? 5 : q === 'high' ? 6.67 : 8.89; }
   // one terrain tile (square, world-aligned); heights for an extra border ring give seamless normals
   buildTile(tx, tz, quality) { const it = this.tileJob(tx, tz, quality); let r; do r = it.next(); while (!r.done); return r.value; }
   // generator: yields after every few rows so tiles can be built across frames without hitches
@@ -349,7 +349,7 @@ export class Road {
   materials(quality) {
     if (this.mats) return this.mats;
     const tex = roadTexture(this);
-    tex.anisotropy = quality === 'low' ? 2 : 8;
+    tex.anisotropy = quality === 'low' ? 2 : quality === 'med' ? 8 : 16;
     return (this.mats = {
       road: new THREE.MeshLambertMaterial({ map: tex }),
       verge: new THREE.MeshLambertMaterial({ vertexColors: true }),

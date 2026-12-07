@@ -30,13 +30,18 @@ export function fbm(x, y, oct = 4) {
   return s;
 }
 
+// canvas textures are drawn at a higher resolution on better settings (same drawing code, scaled context)
+let TEXK = 1, ANISO = 4;
+export function setTexQuality(k, aniso) { if (k) TEXK = k; if (aniso) ANISO = aniso; }
+export const texScale = (q) => (MOBILE ? { low: 1, med: 1.25, high: 1.5, ultra: 2 } : { low: 1, med: 1.5, high: 2, ultra: 2.5 })[q] || 1;
 export function canvasTex(w, h, draw, opts = {}) {
-  const c = document.createElement('canvas'); c.width = w; c.height = h;
-  const g = c.getContext('2d'); draw(g, w, h);
+  const cap = MOBILE ? 2048 : 4096, k = Math.max(1, Math.min(opts.k || TEXK, cap / Math.max(w, h)));
+  const c = document.createElement('canvas'); c.width = Math.round(w * k); c.height = Math.round(h * k);
+  const g = c.getContext('2d'); if (k !== 1) g.scale(c.width / w, c.height / h); draw(g, w, h);
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
   if (opts.repeat) { t.wrapS = t.wrapT = THREE.RepeatWrapping; }
-  t.anisotropy = opts.aniso || 4;
+  t.anisotropy = opts.aniso || ANISO;
   return t;
 }
 

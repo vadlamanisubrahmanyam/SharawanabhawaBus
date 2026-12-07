@@ -61,6 +61,7 @@ export function buildBus(def, liv, opts) {
   root.userData.eye = I.eye;
   root.userData.paxEye = I.paxEye;
   root.userData.mirrorPos = X.mirrorPos;
+  root.userData.seats = I.seats; root.userData.floorY = I.floorY;
   return root;
 }
 
@@ -80,12 +81,6 @@ export function buildAnimal(kind, R) {
   return g;
 }
 
-const CLOTH = [0xe74c3c, 0xf39c12, 0x8e44ad, 0x16a085, 0x2c3e50, 0xd35400, 0xe91e63, 0x3498db, 0xffffff, 0x795548];
-export function buildPerson(R) {
-  const g = new THREE.Group();
-  const body = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.24, 1.05, 8), lam(CLOTH[Math.floor(R() * CLOTH.length)])); body.position.y = 0.85; g.add(body);
-  const legs = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.14, 0.4, 8), lam(R() < 0.5 ? 0x2c3e50 : 0xece4d0)); legs.position.y = 0.2; g.add(legs);
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.13, 8, 6), lam([0x8d5524, 0xc68642, 0xe0ac69, 0x5c3a1e][Math.floor(R() * 4)])); head.position.y = 1.52; g.add(head);
-  const hair = new THREE.Mesh(new THREE.SphereGeometry(0.135, 8, 6, 0, Math.PI * 2, 0, Math.PI / 2), lam(0x111111)); hair.position.y = 1.55; g.add(hair);
-  return g;
-}
+// people live in people.js (articulated, regional clothing, luggage); this keeps the old entry point
+import { buildHuman, personSpec } from './people.js';
+export function buildPerson(R, opt) { return buildHuman(personSpec(R, opt)); }

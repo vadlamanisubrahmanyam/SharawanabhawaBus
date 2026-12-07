@@ -3,17 +3,22 @@ import * as THREE from 'three';
 import { Road, DS } from './road.js';
 import { buildScenery } from './scenery.js';
 import { buildBus, buildPerson, drawDash, axles } from './models.js';
+import { walkPose, idlePose, bakeHuman, personSpec, setPeopleRegion, BAKED_MAT } from './people.js';
 import { setVehicleQuality } from './vehicles.js';
 import { terminusSpots, TERM, termHit, termWallCross } from './terminus.js';
 import { PLZ } from './plaza.js';
 import { buildBorder, borderLayout, borderTime } from './border.js';
+import { FUEL } from './fuel.js';
 import { Traffic } from './traffic.js';
 import { ROAD_TYPES, BUSES, WEATHERS, TIMES, routeKm, DIESEL, RESERVE, CRITICAL } from './data.js';
 import { Streamer, rebase } from './stream.js';
-import { rng, hashStr, clamp, lerp, MOBILE } from './util.js';
+import { rng, hashStr, clamp, lerp, MOBILE, canvasTex, setTexQuality, texScale } from './util.js';
 
 const G = 9.81;
 const tmpV = new THREE.Vector3(), tmpV2 = new THREE.Vector3(), tmpQ = new THREE.Quaternion();
+
+const FOG = { low: 450, med: 800, high: 1200, ultra: 1600 };
+const angDiff = (a, b) => { let d = (a - b) % (Math.PI * 2); if (d > Math.PI) d -= Math.PI * 2; if (d < -Math.PI) d += Math.PI * 2; return d; };
 
 export class Game {
   constructor(canvas, ui, audio, store) {
@@ -29,43 +34,74 @@ export class Game {
   }
 
   makeRenderer() {
-    const q = this.store.d.settings.quality;
+    const set = this.store.d.settings, q = set.quality;
     if (this.renderer) { this.renderer.dispose(); }
-    // phones have 2-3x DPR screens and weak GPUs: no MSAA, ~CSS-pixel resolution, plus dynamic resolution in frame()
-    this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: q !== 'low' && !(MOBILE && q !== 'high'), powerPreference: 'high-performance' });
-    this.prCap = Math.min(window.devicePixelRatio || 1, MOBILE ? (q === 'low' ? 0.8 : q === 'high' ? 1.25 : 1) : (q === 'low' ? 0.75 : q === 'high' ? 1.75 : 1.15));
+    this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: q !== 'low', powerPreference: 'high-performance' });
+    const gl = this.renderer.getContext(), caps = this.renderer.capabilities;
+    this.maxRB = Math.min(gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) || 4096, (gl.getParameter(gl.MAX_VIEWPORT_DIMS) || [4096])[0]);
+    setTexQuality(texScale(q), q === 'low' ? 2 : Math.min(16, caps.getMaxAnisotropy()));
     this.prScale = 1; this.ftAvg = 16;
-    this.renderer.setPixelRatio(this.prCap);
-    this.renderer.shadowMap.enabled = q === 'high';
+    // shadows: ultra everywhere, high on desktops
+    this.renderer.shadowMap.enabled = q === 'ultra' || (q === 'high' && !MOBILE);
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.autoClear = false;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.25;
     this.camera = new THREE.PerspectiveCamera(62, 1, 0.1, 2400);
-    // mirrors
-    const mw = q === 'low' || MOBILE ? 192 : 320;
-    this.mirrorRT = [0, 1].map(() => new THREE.WebGLRenderTarget(mw, Math.round(mw * 0.62)));
-    this.mirrorCam = [0, 1].map(() => new THREE.PerspectiveCamera(38, 1.6, 0.5, MOBILE ? 260 : 600));
+    // mirrors (left, right) + reversing camera; render targets are sized in resize()
+    this.mirrorCam = [0, 1].map(() => new THREE.PerspectiveCamera(36, 1.6, 0.3, q === 'low' ? 300 : 700));
+    this.mirrorCam.push(new THREE.PerspectiveCamera(105, 1.6, 0.1, 120));
+    this.mirrorRT = [];
     this.overlay = new THREE.Scene();
     this.ortho = new THREE.OrthographicCamera(0, 1, 1, 0, -1, 1);
-    this.mirrorQuads = this.mirrorRT.map((rt) => {
+    const camLabel = canvasTex(256, 40, (g, w, h) => { g.fillStyle = 'rgba(0,0,0,0.55)'; g.fillRect(0, 0, w, h); g.fillStyle = '#ffeb3b'; g.font = 'bold 24px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('◉ REAR CAMERA', w / 2, h / 2); });
+    this.mirrorQuads = [0, 1, 2].map((k) => {
       const g = new THREE.Group();
-      const frame = new THREE.Mesh(new THREE.PlaneGeometry(1.08, 1.12), new THREE.MeshBasicMaterial({ color: 0x111111 }));
-      const m = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ map: rt.texture, side: THREE.DoubleSide }));
-      m.scale.x = -1; m.position.z = 0.01; g.add(frame, m); this.overlay.add(g); return g;
+      const frame = new THREE.Mesh(new THREE.PlaneGeometry(1.06, 1.1), new THREE.MeshBasicMaterial({ color: 0x0c0c0c }));
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
+      if (k < 2) m.scale.x = -1; // a mirror shows the scene flipped; the camera does not
+      m.position.z = 0.01; g.add(frame, m); g.userData.screen = m;
+      if (k === 2) { const l = new THREE.Mesh(new THREE.PlaneGeometry(0.6, 0.1), new THREE.MeshBasicMaterial({ map: camLabel, transparent: true })); l.position.set(0, 0.42, 0.02); g.add(l); }
+      this.overlay.add(g); return g;
     });
     this.resize();
   }
 
+  // render resolution: Auto (quality-capped, adapts to frame time), Native (every device pixel), 4K / 8K (supersampled)
+  targetPR() {
+    const set = this.store.d.settings, q = set.quality, res = set.res || 'auto';
+    const w = window.innerWidth, h = window.innerHeight, long = Math.max(w, h), dpr = window.devicePixelRatio || 1;
+    let pr = res === '8k' ? 7680 / long : res === '4k' ? 3840 / long : res === 'native' ? dpr
+      : Math.min(dpr, ({ low: 1, med: 1.5, high: 2, ultra: 3 })[q] || 1.5);
+    pr = Math.min(pr, (this.maxRB || 4096) / long, Math.sqrt(33.2e6 / (w * h))); // GPU limit, at most 8K worth of pixels
+    return Math.max(0.5, pr);
+  }
+
   resize() {
     const w = window.innerWidth, h = window.innerHeight;
+    this.prCap = this.targetPR();
+    this.renderer.setPixelRatio(this.prCap * this.prScale);
     this.renderer.setSize(w, h, false);
+    const pr = this.renderer.getPixelRatio();
+    this.renderInfo = `${Math.round(w * pr)} × ${Math.round(h * pr)}`;
     this.camera.aspect = w / h; this.camera.updateProjectionMatrix();
     this.ortho.right = w; this.ortho.top = h; this.ortho.updateProjectionMatrix();
-    // mirrors sit in a strip under the top HUD row, either side of the centre
-    const mw = Math.min(w * 0.17, 230), mh = mw * 0.62, y = h - 52 - mh / 2;
+    // mirrors sit in a strip under the top HUD row, either side of the centre; the reversing camera between them
+    const mw = Math.min(w * 0.2, 300), mh = mw * 0.6, y = h - 54 - mh / 2;
     this.mirrorQuads[0].position.set(w / 2 - mw / 2 - 8, y, 0); this.mirrorQuads[0].scale.set(mw, mh, 1);
     this.mirrorQuads[1].position.set(w / 2 + mw / 2 + 8, y, 0); this.mirrorQuads[1].scale.set(mw, mh, 1);
+    const cw = Math.min(w * 0.26, 380), ch = cw * 0.56;
+    this.mirrorQuads[2].position.set(w / 2, y - mh / 2 - ch / 2 - 8, 0); this.mirrorQuads[2].scale.set(cw, ch, 1);
+    // sharp mirrors: render target = on-screen size x pixel ratio, MSAA + half-float (HDR highlights like the main view)
+    const q = this.store.d.settings.quality, k = q === 'low' ? 0.6 : q === 'med' ? 0.85 : 1;
+    const gl2 = this.renderer.capabilities.isWebGL2;
+    for (const rt of this.mirrorRT) rt.dispose();
+    this.mirrorRT = [[mw, mh], [mw, mh], [cw, ch]].map(([a, b2]) => {
+      const rw = Math.round(Math.min(1280, Math.max(160, a * pr * k))), rh = Math.round(rw * b2 / a);
+      return new THREE.WebGLRenderTarget(rw, rh, { samples: gl2 && q !== 'low' ? 4 : 0, type: gl2 ? THREE.HalfFloatType : THREE.UnsignedByteType });
+    });
+    this.mirrorQuads.forEach((g, i) => { g.userData.screen.material.map = this.mirrorRT[i].texture; g.userData.screen.material.needsUpdate = true; });
+    this.mirrorCam.forEach((c, i) => { c.aspect = i < 2 ? mw / mh : cw / ch; c.updateProjectionMatrix(); });
   }
 
   dispose() {
@@ -88,7 +124,7 @@ export class Game {
     const side = set.drive === 'auto' ? country.side : set.drive; // auto | left | right
     this.lht = side === 'left';
     this.scene = new THREE.Scene();
-    setVehicleQuality(set.quality);
+    setVehicleQuality(set.quality); setTexQuality(texScale(set.quality));
     const route = cfg.route || { from: 'Depot', to: 'Terminus', stops: ['Depot', 'Market', 'Junction', 'Temple Road', 'Terminus'] };
     this.route = route;
     // real distances: stop positions from the route's km table (scaled by the Trip length setting)
@@ -119,10 +155,6 @@ export class Game {
       }
     }
     this.plazaS = plazaS;
-    road.flats = terminusSpots(road).map((s) => ({ s, half: TERM.half, depth: TERM.depth, side: road.fwdSign }))
-      .concat(plazaS.map((s) => ({ s, half: PLZ.half, depth: PLZ.depth, side: road.fwdSign })))
-      .concat(borderS ? borderLayout(route.border.kind, true, scale, route.border.from).map((L) => ({ s: borderS + L.ds, half: 14, depth: 18, side: road.fwdSign })) : []);
-    road.buildStatic(this.scene);
     // fuel: one station mid-route on short trips, one roughly every 90 km on long ones
     const fuelS = [];
     const nf = Math.max(1, Math.round(span / 90)); // a depot about every 90 route km, like highway fuel stations
@@ -132,13 +164,18 @@ export class Game {
       for (let t = 0; t < 10 && (plazaS.some((p) => Math.abs(p - fs) < 2000) || (borderS && Math.abs(borderS - fs) < 1500) || (nf > 1 && stopS.some((q) => Math.abs(q - fs) < 500))); t++) fs += 700;
       fuelS.push(fs);
     }
+    road.flats = terminusSpots(road).map((s) => ({ s, half: TERM.half, depth: TERM.depth, side: road.fwdSign }))
+      .concat(plazaS.map((s) => ({ s, half: PLZ.half, depth: PLZ.depth, side: road.fwdSign })))
+      .concat(fuelS.map((s) => ({ s, half: FUEL.half, depth: FUEL.depth, side: road.fwdSign })))
+      .concat(borderS ? borderLayout(route.border.kind, true, scale, route.border.from).map((L) => ({ s: borderS + L.ds, half: 14, depth: 18, side: road.fwdSign })) : []);
+    road.buildStatic(this.scene);
     this.world = buildScenery(this.scene, road, { quality: set.quality, country, route, seed, india: country.autos, night: cfg.time !== 'day', stopS, fuelS, plazaS, plazaMandatory: plazaS.length > 0, borderS });
     this.border = borderS ? buildBorder(this.scene, road, borderS, route.border, { rnd: rng(seed + 7), scale }) : null;
     this.curCountry = country;
     this.zones = [...this.world.termini, ...this.world.plazas];
     rebase(this.scene);
-    const fogFar = (set.quality === 'low' ? 450 : set.quality === 'high' ? 1300 : 800) * (MOBILE ? 0.75 : 1) * WEATHERS[cfg.weather].fog;
-    this.stream = new Streamer(this.scene, road, this.world.dress, set.quality, Math.max(380, Math.min(1100, fogFar + 120)));
+    const fogFar = FOG[set.quality] * (MOBILE && set.quality !== 'ultra' ? 0.85 : 1) * WEATHERS[cfg.weather].fog;
+    this.stream = new Streamer(this.scene, road, this.world.dress, set.quality, Math.max(380, Math.min(1500, fogFar + 120)));
     this.setupSky(cfg.weather, cfg.time, typeDef);
     // bus
     this.busDef = BUSES.find((b) => b.id === cfg.busId); this.axZ = null;
@@ -146,6 +183,8 @@ export class Game {
     this.bus = buildBus(this.busDef, liv, { lht: this.lht, dest: route.to, garland: country.autos, night: cfg.time !== 'day' });
     this.scene.add(this.bus);
     this.addDoor();
+    setPeopleRegion(['🇮🇳', '🇱🇰', '🇳🇵', '🇧🇩'].includes(country.flag));
+    this.setupSeated(seed);
     this.headlight = new THREE.SpotLight(0xfff1d0, 0, 140, 0.45, 0.6, 0.6);
     this.headlight.position.set(0, 1.2, this.busDef.len / 2 + 0.3);
     this.headTarget = new THREE.Object3D(); this.headTarget.position.set(0, 0, 40);
@@ -171,7 +210,7 @@ export class Game {
       wrongT: 0, speedT: 0, finished: false, hits: 0, lightsWarned: false, cash: 0, ontime: 0, late: 0, missed: 0,
     };
     const avg = typeDef.limit / 3.6 * (['ghat', 'snow', 'village', 'city'].includes(cfg.roadType) ? 0.42 : 0.55);
-    this.sched = this.world.stops.map((s, k) => 25 + (s.s - this.world.stops[0].s) / avg + k * 25 + 75 * this.plazaS.filter((p) => p < s.s).length + (this.borderS && this.borderS < s.s ? borderTime(route.border.kind) : 0));
+    this.sched = this.world.stops.map((s, k) => 25 + (s.s - this.world.stops[0].s) / avg + k * 38 + 75 * this.plazaS.filter((p) => p < s.s).length + (this.borderS && this.borderS < s.s ? borderTime(route.border.kind) : 0));
     // waiting passengers
     const R = rng(seed + 99);
     this.people = [];
@@ -180,8 +219,9 @@ export class Game {
       stp.waiting = [];
       for (let q = 0; q < n; q++) {
         const p = buildPerson(R);
-        const loc = new THREE.Vector3((R() - 0.5) * 4.5, 0.12, -0.2 + (R() - 0.5) * 1.6);
-        p.position.copy(stp.group.localToWorld(loc)); p.rotation.y = stp.group.rotation.y + (R() - 0.5);
+        const loc = new THREE.Vector3((R() - 0.5) * 5, 0.12, -0.4 + (R() - 0.5) * 1.8);
+        p.position.copy(stp.group.localToWorld(loc)); p.rotation.y = stp.group.rotation.y + (R() - 0.5) * 0.9;
+        p.userData.stopY = p.position.y;
         this.scene.add(p); stp.waiting.push(p);
       }
     });
@@ -215,7 +255,7 @@ export class Game {
     if (night) { sky.multiplyScalar(weather === 'clear' ? 1 : 0.5); fogC.copy(sky); }
     if (typeDef.biome === 'desert' && !night) fogC.lerp(new THREE.Color(0xe8d5b0), 0.4);
     const q = this.store.d.settings.quality;
-    const far = (q === 'low' ? 450 : q === 'high' ? 1300 : 800) * (MOBILE ? 0.75 : 1) * W.fog;
+    const far = FOG[q] * (MOBILE && q !== 'ultra' ? 0.85 : 1) * W.fog;
     scn.fog = new THREE.Fog(fogC, Math.min(60, far * 0.2), far);
     this.camera.far = far * 1.3 + 100; this.camera.updateProjectionMatrix();
     // sky dome
@@ -243,7 +283,7 @@ export class Game {
     this.sun = new THREE.DirectionalLight(night ? 0x8090c0 : dusk ? 0xffb070 : 0xfff4e0, sunI);
     this.sunOff = dusk ? new THREE.Vector3(-120, 40, 60) : new THREE.Vector3(60, 110, 40);
     if (this.renderer.shadowMap.enabled) {
-      this.sun.castShadow = true; this.sun.shadow.mapSize.set(2048, 2048);
+      this.sun.castShadow = true; const sm = this.store.d.settings.quality === 'ultra' && !MOBILE ? 4096 : 2048; this.sun.shadow.mapSize.set(sm, sm);
       const c = this.sun.shadow.camera; c.left = -45; c.right = 45; c.top = 45; c.bottom = -45; c.near = 10; c.far = 300;
       this.sun.shadow.bias = -0.0008;
     }
@@ -378,7 +418,7 @@ export class Game {
     // fuel station forecourt / bus-stop pad is drivable on the curb side
     if (road.median > 1) { if (road.fwdSign < 0) hi = Math.min(hi, -road.median / 2 + 0.4 - hw); else lo = Math.max(lo, road.median / 2 - 0.4 + hw); }
     let pad = false;
-    for (const f of this.world.fuels) if (Math.abs(b.s - f.s) < 16) { pad = true; if (road.fwdSign < 0) lo = Math.min(lo, -H - 16); else hi = Math.max(hi, H + 16); }
+    for (const f of this.world.fuels) if (Math.abs(b.s - f.s) < FUEL.half - 1) { pad = true; if (road.fwdSign < 0) lo = Math.min(lo, -H - 17); else hi = Math.max(hi, H + 17); }
     if (T) { pad = true; const ext = H + T.depth - 0.5; if (road.fwdSign < 0) lo = Math.min(lo, -ext); else hi = Math.max(hi, ext); }
     for (const st of this.world.stops) if (!st.term && Math.abs(b.s - st.s) < 16) { pad = true; if (road.fwdSign < 0) lo = Math.min(lo, -H - 2.6); else hi = Math.max(hi, H + 2.6); }
     let push = 0;
@@ -558,8 +598,11 @@ export class Game {
     }
     // fuel station
     for (const f of W.fuels) {
-      if (Math.abs(b.s - f.s) < 18 && road.fwdSign * b.lat > road.H - 3.5 && Math.abs(b.v) < 0.3 && b.fuel < 0.999) {
-        const add = Math.min(1 - b.fuel, dt * 0.12);
+      const dsf = f.s - b.s;
+      if (!f.tip && dsf < 350 && dsf > 100) { f.tip = true; this.toast(`⛽ ${f.name || 'Fuel station'} in 300 m — pull onto the forecourt and stop beside a pump island`, 4); }
+      const dd = road.fwdSign * b.lat - road.H; // distance out from the road edge
+      if (Math.abs(dsf) < 10 && dd > 0.8 && dd < FUEL.island[1] + 3.6 && Math.abs(b.v) < 0.3 && b.fuel < 0.999) {
+        const add = Math.min(1 - b.fuel, dt * 6 / (this.busDef.tank || 250)); // ~6 L/s high-flow diesel nozzle (time-compressed)
         b.fuel += add; g.outFuel = false;
         const cost = add * (this.busDef.tank || 250) * DIESEL;
         if (career) { this.store.d.money -= cost; g.fuelCost += cost; }
@@ -580,42 +623,24 @@ export class Game {
       this.toast(`${st.name} bus stand ahead — turn ${this.lht ? 'left' : 'right'} through the ENTRY gate and stop at Platform 1`, 5);
     }
     const atBay = Math.abs(b.s - st.s) < 11 && Math.abs(b.lat - st.bayLat) < 2.8 && Math.abs(b.v) < 0.4;
-    if (atBay && b.doors) {
-      if (!g.boarding) {
-        g.boarding = { t: 0, alight: g.pax.filter((p) => p.dest === g.nextStop), stage: 0 };
-        if (g.arrival[g.nextStop] === undefined) {
-          g.arrival[g.nextStop] = g.t;
-          if (career && g.nextStop > 0) {
-            const late = g.t - this.sched[g.nextStop];
-            if (late < 90) { const bonus = Math.round(150 * this.busDef.fare); g.bonus += bonus; g.ontime++; this.money(bonus, 'On time at ' + st.name); }
-            else { g.late++; this.toast(`Late by ${Math.round(late / 60)}m ${Math.round(late % 60)}s at ${st.name}`, 2.5, 'bad'); }
-          }
-          this.audio.air();
+    // passengers at the next stop turn towards the arriving bus
+    if (Math.abs(b.s - st.s) < 70) for (const p of st.waiting) { if (p.userData.actor) continue; const a = Math.atan2(b.x - p.position.x, b.z - p.position.z); p.rotation.y += angDiff(a, p.rotation.y) * Math.min(1, dt * 1.5); idlePose(p, dt); }
+    if (atBay && b.doors && !g.boarding) {
+      g.boarding = { alight: g.pax.filter((p) => p.dest === g.nextStop), t: 0.8, queue: null, stepping: null, busy: 0, done: false };
+      if (g.arrival[g.nextStop] === undefined) {
+        g.arrival[g.nextStop] = g.t;
+        if (career && g.nextStop > 0) {
+          const late = g.t - this.sched[g.nextStop];
+          if (late < 90) { const bonus = Math.round(150 * this.busDef.fare); g.bonus += bonus; g.ontime++; this.money(bonus, 'On time at ' + st.name); }
+          else { g.late++; this.toast(`Late by ${Math.round(late / 60)}m ${Math.round(late % 60)}s at ${st.name}`, 2.5, 'bad'); }
         }
-      }
-      const bd = g.boarding;
-      bd.t -= dt;
-      if (bd.t <= 0) {
-        if (bd.alight.length) {
-          const p = bd.alight.pop(); g.pax.splice(g.pax.indexOf(p), 1); g.alighted++;
-          this.walkOut(st); bd.t = 0.35;
-        } else if (st.waiting.length && g.pax.length < this.busDef.seats && g.nextStop < stops.length - 1) {
-          const person = st.waiting.pop();
-          const dest = g.nextStop + 1 + Math.floor(Math.random() * (stops.length - 1 - g.nextStop));
-          const dist = stops[dest].s - st.s;
-          const fare = Math.round((8 + (dist / 1000 / (this.tripScale || 1)) * 1.15) * this.busDef.fare * (this.road.def.limit >= 80 ? 1.15 : 1));
-          g.pax.push({ dest, fare }); g.boarded++;
-          if (career) { g.fares += fare; this.store.d.money += fare; this.audio.cash(); this.ui.ticket(fare, stops[dest].name); }
-          this.walkIn(person); bd.t = 0.45;
-        } else if (!bd.done) {
-          bd.done = true;
-          if (g.nextStop === stops.length - 1) { this.toast('Terminus reached — all passengers off!', 3, 'good'); this.finish(false); return; }
-          this.toast('Boarding complete — close doors & depart', 2.2, 'good');
-        }
+        this.audio.air();
       }
     }
+    if (g.boarding && atBay && this.boardingStep(dt, st, stops, career)) return;
     // departed after boarding?
     if (g.boarding && !b.doors && (b.s - st.s > 14 || (g.boarding.done && Math.abs(b.v) > 2))) {
+      this.releaseQueue(st);
       g.served[g.nextStop] = true; g.nextStop++; g.boarding = null;
       if (stops[g.nextStop]) this.toast('Next stop: ' + stops[g.nextStop].name, 2.5);
     }
@@ -687,7 +712,7 @@ export class Game {
   fuelAhead() {
     const b = this.b, W = this.world, sc = this.tripScaleFuel();
     let best = null;
-    for (const f of W.fuels) if (f.s > b.s - 15 && (!best || f.s < best.s)) best = { s: f.s, name: 'Fuel station' };
+    for (const f of W.fuels) if (f.s > b.s - 15 && (!best || f.s < best.s)) best = { s: f.s, name: f.name || 'Fuel station' };
     for (const P of W.plazas) if (!P.passed && P.s > b.s - 40 && (!best || P.s < best.s)) best = { s: P.s, name: P.name };
     if (best) best.km = Math.max(0, best.s - b.s) / 1000 / sc;
     return best;
@@ -779,19 +804,125 @@ export class Game {
       }
     }
   }
-  // a walker between the bus door and a point (dir false: door -> point, true: point -> door)
-  walkTo(pt, back) {
-    const R = Math.random, p = buildPerson(R), door = this.doorWorld(new THREE.Vector3());
-    const to = pt.clone().add(new THREE.Vector3((R() - 0.5) * 6, 0, (R() - 0.5) * 2));
-    if (back) { p.position.copy(to); this.scene.add(p); this.people.push({ m: p, to: door, t: 0, mode: 'in', tmax: 14 }); }
-    else { p.position.copy(door); this.scene.add(p); this.people.push({ m: p, to, t: 0, mode: 'out', tmax: 14 }); }
+  // ---- people moving around the bus: actors follow waypoints (walk cycle, steps up / down at the door) ----
+  actor(m, wps, remove = true) {
+    if (!m.parent) this.scene.add(m);
+    const old = m.userData.actor;
+    if (old && this.people.includes(old)) { old.wps = wps; old.remove = remove; old.w = -1; return old; }
+    const a = { m, wps, remove, w: -1, keep: false };
+    m.userData.actor = a; this.people.push(a);
+    return a;
   }
-  walkIn(person) { this.people.push({ m: person, to: this.doorWorld(new THREE.Vector3()), t: 0, mode: 'in' }); }
-  walkOut(st) {
-    const R = Math.random;
-    const p = buildPerson(R); p.position.copy(this.doorWorld(new THREE.Vector3())); this.scene.add(p);
-    const to = st.group.localToWorld(new THREE.Vector3((R() - 0.5) * 6, 0.1, -3 - R() * 3));
-    this.people.push({ m: p, to, t: 0, mode: 'out' });
+  // points around the front door in world space (bus local: x across, y up from the road, z forward)
+  doorPts(ground) {
+    const d = this.busDef, ds = this.doorSide, fy = this.bus.userData.floorY || 0.9, z = d.len / 2 - 1.3, hw = d.wid / 2;
+    const P = (x, y, zz) => { const v = this.bus.localToWorld(new THREE.Vector3(x, y, zz)); return v; };
+    const out = P(ds * (hw + 0.55), 0, z); out.y = ground;
+    const step = P(ds * (hw - 0.05), 0, z); step.y = ground + (this.bus.position.y + fy - ground) * 0.45;
+    const inn = P(ds * (hw - 0.55), fy, z - 0.1);
+    const aisle = P(ds * 0.1, fy, z - 0.9);
+    const back = this.bus.localToWorld(new THREE.Vector3(0, 0, -1)).sub(this.bus.position).setY(0).normalize();
+    const outward = this.bus.localToWorld(new THREE.Vector3(ds, 0, 0)).sub(this.bus.position).setY(0).normalize();
+    return { out, step, inn, aisle, back, outward, fy };
+  }
+  wp(v, speed = 1.3, pause = 0, cb = null) { return { x: v.x, y: v.y, z: v.z, v: speed, pause, cb }; }
+  // one stop's boarding: alight first (one every ~1.3 s, stepping down), then the queue boards one by one
+  boardingStep(dt, st, stops, career) {
+    const g = this.g, b = this.b, bd = g.boarding, R = Math.random;
+    const ground = st.waiting[0] ? st.waiting[0].userData.stopY : (st.groundY ?? (st.groundY = st.group.position.y + 0.12));
+    if (st.groundY == null) st.groundY = ground;
+    const D = this.doorPts(st.groundY);
+    if (!b.doors) return false; // doors shut: everyone holds position
+    bd.t -= dt;
+    // --- alighting ---
+    if (bd.alight.length && bd.t <= 0) {
+      const p = bd.alight.pop(); g.pax.splice(g.pax.indexOf(p), 1); g.alighted++;
+      const m = buildPerson(R); m.position.copy(D.inn); m.rotation.y = Math.atan2(D.outward.x, D.outward.z);
+      const away = st.group.localToWorld(new THREE.Vector3((R() - 0.5) * 7, 0.12, -3.5 - R() * 3));
+      bd.busy++;
+      this.actor(m, [this.wp(D.step, 0.9), this.wp(D.out, 0.9, 0, () => bd.busy--), this.wp(away, 1.25, 1.5 + R() * 3)]);
+      bd.t = 1.2 + R() * 0.5;
+      return false;
+    }
+    // --- form the queue (while the last ones are still getting off) ---
+    if (!bd.queue) {
+      const free = this.busDef.seats - g.pax.length, last = g.nextStop >= stops.length - 1;
+      const cand = last ? [] : st.waiting.slice().sort((p, q) => p.position.distanceTo(D.out) - q.position.distanceTo(D.out)).slice(0, Math.max(0, free));
+      bd.queue = cand.map((m) => { const a = this.actor(m, [], false); a.keep = true; return a; });
+      bd.queue.forEach((a, i) => (a.wps = [this.wp(this.queueSpot(D, i), 1.35)]));
+    }
+    // --- boarding: the head of the queue steps up, pays, climbs in ---
+    if (!bd.alight.length && bd.busy <= 0 && !bd.stepping && bd.queue.length) {
+      const head = bd.queue[0];
+      if (!head.wps.length) {
+        bd.queue.shift(); bd.stepping = head; head.remove = true;
+        st.waiting.splice(st.waiting.indexOf(head.m), 1);
+        head.wps = [
+          this.wp(D.out, 1.1, 0.7 + R() * 0.5, () => this.payFare(st, stops, career)),
+          this.wp(D.step, 0.8), this.wp(D.inn, 0.8, 0, () => { bd.stepping = null; }),
+          this.wp(D.aisle, 1.0),
+        ];
+        bd.queue.forEach((a, i) => { a.wps = [this.wp(this.queueSpot(D, i), 1.1)]; });
+      }
+    }
+    if (!bd.done && !bd.alight.length && bd.busy <= 0 && !bd.stepping && bd.queue && !bd.queue.length) {
+      bd.done = true;
+      if (g.nextStop === stops.length - 1) { this.toast('Terminus reached — all passengers off!', 3, 'good'); this.finish(false); return true; }
+      this.toast('Boarding complete — close doors & depart', 2.2, 'good');
+    }
+    return false;
+  }
+  // queue along the bus side, towards the rear; a second file after 8 people
+  queueSpot(D, i) {
+    const row = i % 8, file = Math.floor(i / 8);
+    return D.out.clone().addScaledVector(D.back, 0.9 + row * 0.72).addScaledVector(D.outward, 0.25 + file * 0.7).setY(D.out.y);
+  }
+  payFare(st, stops, career) {
+    const g = this.g, k = g.nextStop;
+    const dest = k + 1 + Math.floor(Math.random() * (stops.length - 1 - k));
+    const dist = stops[dest].s - st.s;
+    const fare = Math.round((8 + (dist / 1000 / (this.tripScale || 1)) * 1.15) * this.busDef.fare * (this.road.def.limit >= 80 ? 1.15 : 1));
+    g.pax.push({ dest, fare }); g.boarded++;
+    if (career) { g.fares += fare; this.store.d.money += fare; this.audio.cash(); this.ui.ticket(fare, stops[dest].name); }
+    else this.audio.blip(1400, 0.06, 'sine', 0.06);
+  }
+  // bus left with people still queuing: they stay at the stop
+  releaseQueue(st) {
+    const bd = this.g.boarding; if (!bd || !bd.queue) return;
+    for (const a of bd.queue) { a.wps = []; a.remove = false; a.keep = false; }
+  }
+  // plaza / border: passengers walk between the door and a point (back: point -> door)
+  walkTo(pt, back) {
+    const R = Math.random, m = buildPerson(R), D = this.doorPts(pt.y);
+    const to = pt.clone().add(new THREE.Vector3((R() - 0.5) * 6, 0, (R() - 0.5) * 2));
+    if (back) { m.position.copy(to); this.actor(m, [this.wp(D.out, 1.3), this.wp(D.step, 0.8), this.wp(D.inn, 0.8), this.wp(D.aisle, 1)]); }
+    else { m.position.copy(D.inn); this.actor(m, [this.wp(D.step, 0.8), this.wp(D.out, 0.9), this.wp(to, 1.3, 2)]); }
+  }
+  // seated passenger figures inside the bus: a few baked variants, instanced over the seats
+  setupSeated(seed) {
+    const ud = this.bus.userData, seats = ud.seats || [], R = rng(seed + 4242);
+    this.seated = { n: -1, groups: [] };
+    if (!seats.length) return;
+    const order = seats.map((_, i) => i);
+    for (let i = order.length - 1; i > 0; i--) { const j = Math.floor(R() * (i + 1)); [order[i], order[j]] = [order[j], order[i]]; }
+    const V = Math.min(this.store.d.settings.quality === 'low' ? 4 : 8, seats.length), fy = ud.floorY || 0.9;
+    const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), one = new THREE.Vector3(1, 1, 1), up = new THREE.Vector3(0, 1, 0);
+    for (let v = 0; v < V; v++) {
+      const lie = seats[order[v]].lie;
+      const geo = bakeHuman(personSpec(R, { luggage: false, adult: true }), lie ? 'stand' : 'sit', R);
+      if (lie) geo.rotateX(-Math.PI / 2).translate(0, 0, 0.82);
+      const idx = order.filter((_, k) => k % V === v);
+      const im = new THREE.InstancedMesh(geo, BAKED_MAT, idx.length);
+      idx.forEach((si, j) => { const st = seats[si]; q.setFromAxisAngle(up, st.rot || 0); m4.compose(new THREE.Vector3(st.x, fy + (st.y || 0) + (lie ? 0.1 : 0), st.z), q, one); im.setMatrixAt(j, m4); });
+      im.count = 0; im.frustumCulled = false; ud.int.add(im);
+      this.seated.groups.push(im);
+    }
+    this.seated.V = V;
+  }
+  setSeated(n) {
+    const S = this.seated; if (!S || !S.groups.length || S.n === n) return;
+    S.n = n;
+    S.groups.forEach((im, v) => { im.count = Math.min(im.instanceMatrix.count, Math.max(0, Math.ceil((n - v) / S.V))); });
   }
 
   finish(broken) {
@@ -850,15 +981,28 @@ export class Game {
       this.dashT = 0.1;
       drawDash(ud.dashTex, Math.abs(b.v) * 3.6, b.rpm, b.fuel, b.gear === 'D' ? String(b.gearNo) : b.gear, (b.ind === 1 || b.hazard ? 1 : 0) | (b.ind === 2 || b.hazard ? 2 : 0), b.lights);
     }
-    // walking people
+    // people: follow waypoints with a walk cycle; idle when waiting
     for (let i = this.people.length - 1; i >= 0; i--) {
-      const p = this.people[i];
-      if (p.mode === 'in') this.doorWorld(p.to);
-      tmpV.subVectors(p.to, p.m.position); tmpV.y = 0;
-      const d = tmpV.length(); p.t += dt;
-      if (d > 0.3) { tmpV.normalize(); p.m.position.addScaledVector(tmpV, Math.min(d, dt * 2.6)); p.m.rotation.y = Math.atan2(tmpV.x, tmpV.z); p.m.position.y = this.road.terrainH(p.m.position.x, p.m.position.z) * 0 + p.to.y + Math.abs(Math.sin(p.t * 9)) * 0.05; }
-      if ((p.mode === 'in' && (d < 0.6 || p.t > (p.tmax || 6))) || (p.mode === 'out' && (d < 0.4 || p.t > (p.tmax || 7)))) { this.scene.remove(p.m); this.people.splice(i, 1); }
+      const a = this.people[i], m = a.m, wp = a.wps[0];
+      if (!wp) {
+        if (a.remove) { this.scene.remove(m); m.userData.actor = null; this.people.splice(i, 1); }
+        else { idlePose(m, dt); if (!a.keep) { m.userData.actor = null; this.people.splice(i, 1); } }
+        continue;
+      }
+      if (a.w >= 0) { // pausing at a waypoint
+        a.w -= dt; idlePose(m, dt);
+        if (a.w < 0) { a.wps.shift(); if (wp.cb) wp.cb(); }
+        continue;
+      }
+      const dx = wp.x - m.position.x, dz = wp.z - m.position.z, d = Math.hypot(dx, dz);
+      if (d < 0.04) { m.position.set(wp.x, wp.y, wp.z); if (wp.pause) a.w = wp.pause; else { a.wps.shift(); if (wp.cb) wp.cb(); } continue; }
+      const step = Math.min(d, wp.v * dt);
+      m.position.y += (wp.y - m.position.y) * Math.min(1, step / d);
+      m.position.x += (dx / d) * step; m.position.z += (dz / d) * step;
+      m.rotation.y += angDiff(Math.atan2(dx, dz), m.rotation.y) * Math.min(1, dt * 9);
+      walkPose(m, step);
     }
+    if (this.g) this.setSeated(this.g.pax.length);
     // weather particles follow camera
     if (this.particles) {
       const pos = this.particles.geometry.attributes.position.array, c = this.camera.position, n = this.pN, pd = this.pData;
@@ -943,41 +1087,52 @@ export class Game {
     this.vsync = Math.min(ms > 4 ? ms : 99, (this.vsync || 16.7) + 0.02);
     this.resT = (this.resT || 0) + dt; if (this.resT < 1) return;
     this.resT = 0;
-    if (document.hidden) return;
-    const lo = MOBILE ? 0.55 : 0.7, base = Math.max(this.vsync, 8.3);
+    if (document.hidden || (this.store.d.settings.res || 'auto') !== 'auto') return;
+    const lo = 0.7, base = Math.max(this.vsync, 8.3);
     let s = this.prScale;
     if (this.ftAvg > base * 1.45) s = Math.max(lo, s - 0.1); else if (this.ftAvg < base * 1.1) s = Math.min(1, s + 0.05);
-    if (s !== this.prScale) { this.prScale = s; this.renderer.setPixelRatio(this.prCap * s); this.resize(); }
+    if (s !== this.prScale) { this.prScale = s; this.resize(); }
   }
 
   render() {
-    const r = this.renderer;
+    const r = this.renderer, set = this.store.d.settings;
     r.setRenderTarget(null); r.clear();
     r.render(this.scene, this.camera);
-    const mirrors = this.view === 'cockpit' && this.store.d.settings.mirrors;
-    this.mirrorQuads.forEach((q) => (q.visible = mirrors));
-    if (mirrors) {
-      this.mirrorFrame = (this.mirrorFrame || 0) + 1;
-      const ud = this.bus.userData;
-      if (this.mirrorFrame % (MOBILE ? 2 : 1) === 0) {
-        ud.ext.visible = true; ud.int.visible = false;
-        const parts = this.particles; if (parts) parts.visible = false;
-        const which = (this.mirrorFrame / (MOBILE ? 2 : 1)) & 1; // one mirror per pass
-        ud.mirrorPos.forEach((mp, k) => {
-          if (k !== which) return;
-          const mc = this.mirrorCam[k];
-          mc.position.copy(mp).applyMatrix4(this.bus.matrixWorld);
-          const back = tmpV.set(k === 0 ? 0.13 : -0.13, -0.06, -1).applyQuaternion(this.bus.quaternion);
-          mc.lookAt(tmpV2.copy(mc.position).add(back));
-          mc.position.addScaledVector(tmpV.set(k === 0 ? 1 : -1, 0, 0).applyQuaternion(this.bus.quaternion), 0.15);
-          r.setRenderTarget(this.mirrorRT[k]); r.clear(); r.render(this.scene, mc);
-        });
-        if (parts) parts.visible = true;
-        ud.ext.visible = false; ud.int.visible = true;
-        r.setRenderTarget(null);
-      }
-      r.clearDepth();
-      r.render(this.overlay, this.ortho);
+    if (!this.bus) return;
+    // side mirrors in every driving view (not top-down / cinematic); reversing camera whenever in R
+    const showM = set.mirrors && this.view !== 'top' && this.view !== 'cinematic';
+    const showCam = !!this.b && this.b.gear === 'R' && this.view !== 'top';
+    this.mirrorQuads[0].visible = this.mirrorQuads[1].visible = showM; this.mirrorQuads[2].visible = showCam;
+    if (!showM && !showCam) return;
+    const q = set.quality, ud = this.bus.userData;
+    this.mirrorFrame = (this.mirrorFrame || 0) + 1;
+    // update rate: both mirrors every frame on desktop high/ultra; otherwise one mirror per frame
+    const both = !MOBILE && (q === 'high' || q === 'ultra');
+    const extV = ud.ext.visible, intV = ud.int.visible;
+    ud.ext.visible = true; ud.int.visible = false;
+    const parts = this.particles, pv = parts && parts.visible; if (parts) parts.visible = false;
+    if (showM && (q !== 'low' || this.mirrorFrame % 2 === 0)) {
+      const which = (this.mirrorFrame >> (q === 'low' ? 1 : 0)) & 1;
+      ud.mirrorPos.forEach((mp, k) => {
+        if (!both && k !== which) return;
+        const mc = this.mirrorCam[k];
+        mc.position.copy(mp).applyMatrix4(this.bus.matrixWorld);
+        const back = tmpV.set(k === 0 ? 0.12 : -0.12, -0.05, -1).applyQuaternion(this.bus.quaternion);
+        mc.lookAt(tmpV2.copy(mc.position).add(back));
+        mc.position.addScaledVector(tmpV.set(k === 0 ? 1 : -1, 0, 0).applyQuaternion(this.bus.quaternion), 0.15);
+        r.setRenderTarget(this.mirrorRT[k]); r.clear(); r.render(this.scene, mc);
+      });
     }
+    if (showCam) {
+      const d = this.busDef, mc = this.mirrorCam[2];
+      mc.position.set(0, d.hei - 0.35, -d.len / 2 - 0.15).applyMatrix4(this.bus.matrixWorld);
+      mc.lookAt(tmpV2.set(0, 0, -d.len / 2 - 7).applyMatrix4(this.bus.matrixWorld));
+      r.setRenderTarget(this.mirrorRT[2]); r.clear(); r.render(this.scene, mc);
+    }
+    if (parts) parts.visible = pv;
+    ud.ext.visible = extV; ud.int.visible = intV;
+    r.setRenderTarget(null);
+    r.clearDepth();
+    r.render(this.overlay, this.ortho);
   }
 }

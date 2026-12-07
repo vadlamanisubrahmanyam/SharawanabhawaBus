@@ -5,7 +5,7 @@
 import * as THREE from 'three';
 import { canvasTex, rng } from './util.js';
 import { buildVehicle, MAT } from './vehicles.js';
-import { buildPerson } from './models.js';
+import { bakedPerson } from './people.js';
 import { strip } from './terminus.js';
 
 export const PLZ = { half: 62, depth: 44, gate0: 40, gate1: 60, break: 20 };
@@ -164,7 +164,8 @@ export function buildPlaza(scene, road, sP, opt) {
     const t = new THREE.Group(); t.add(mesh(tableTop, white), mesh(tableLeg, MAT.trim()));
     for (let a = 0; a < 4; a++) { const c = new THREE.Group(); c.add(mesh(chair, plastic), mesh(chairBack, plastic)); c.position.set(Math.sin(a * Math.PI / 2) * 0.75, 0, Math.cos(a * Math.PI / 2) * 0.75); c.rotation.y = a * Math.PI / 2 + Math.PI; t.add(c); }
     put(t, s, d, 0.32, R());
-    if (R() < 0.55) { const p = buildPerson(R); p.scale.y = 0.78; put(p, s + 0.75, d, 0.32, -Math.PI / 2); }
+    if (R() < 0.6) put(bakedPerson(R, india, 'sit'), s + 0.75, d, 0.32, -Math.PI / 2);
+    if (R() < 0.4) put(bakedPerson(R, india, 'sit'), s - 0.75, d, 0.32, Math.PI / 2);
   }
   // tandoor / chai counter on the veranda, toilets sign
   if (india) {
@@ -219,8 +220,8 @@ export function buildPlaza(scene, road, sP, opt) {
   }
   rects.push({ s0: sP - 6 - 5 * 3.1 - 1.5, s1: sP - 4.5, d0: 22.3, d1: 26.8, kind: 'bus' });
   // people around
-  for (let k = 0; k < 10; k++) { const p = buildPerson(R); put(p, B0 + R() * (B1 - B0), V0 + 0.6 + R() * 4, 0.32, R() * 6.28); }
-  for (let k = 0; k < 2; k++) { const p = buildPerson(R); put(p, sP - 23 + (k ? 4 : -4), islands[k] + 1.2, 0.25, R() * 6.28); }
+  for (let k = 0; k < 12; k++) { const p = bakedPerson(R, india, R() < 0.3 ? 'phone' : R() < 0.5 ? 'walk' : 'stand'); put(p, B0 + R() * (B1 - B0), V0 + 0.6 + R() * 4, 0.32, R() * 6.28); }
+  for (let k = 0; k < 2; k++) { const p = bakedPerson(R, india, 'stand', { luggage: false, adult: true }); put(p, sP - 23 + (k ? 4 : -4), islands[k] + 1.2, 0.25, R() * 6.28); }
   // floodlights
   for (const s of [sP - 48, sP + 52]) {
     const m = new THREE.Group();

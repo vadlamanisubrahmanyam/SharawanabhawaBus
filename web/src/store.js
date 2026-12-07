@@ -16,7 +16,7 @@ const DEFAULT = () => ({
   best: {},
   country: 'india',
   damage: 0,
-  settings: { quality: MOBILE ? 'low' : 'med', steer: 'wheel', sens: 1, units: 'kmh', mirrors: !MOBILE, volume: 0.8, density: MOBILE ? 'low' : 'med', camera: 'cockpit', drive: 'auto', hud: true, mapMode: 'north', mapStyle: 'road', mapZoom: 2, trip: 1, cruise: true, photos: true },
+  settings: { quality: 'high', res: 'auto', steer: 'wheel', sens: 1, units: 'kmh', mirrors: true, volume: 0.8, density: 'med', camera: 'cockpit', drive: 'auto', hud: true, mapMode: 'north', mapStyle: 'road', mapZoom: 2, trip: 1, cruise: true, photos: true },
 });
 
 export const store = {
@@ -27,8 +27,9 @@ export const store = {
     const def = DEFAULT();
     this.d = d ? { ...def, ...d, settings: { ...def.settings, ...(d.settings || {}) }, stats: { ...def.stats, ...(d.stats || {}) } } : def;
     // one-time: phones that saved desktop-grade graphics before v1.1.1 get the mobile defaults (can be raised in Settings)
-    if (MOBILE && !this.d.perfV) { Object.assign(this.d.settings, { quality: 'low', mirrors: false, density: this.d.settings.density === 'high' ? 'med' : this.d.settings.density }); }
-    this.d.perfV = 1;
+    // v1.3: picture quality first (v1.2 dropped phones to Low, which looked poor); Auto resolution still adapts to the frame rate
+    if ((this.d.perfV || 0) < 2) { Object.assign(this.d.settings, { quality: 'high', res: 'auto', mirrors: true }); }
+    this.d.perfV = 2;
     if (this.d.company === 'Safar Travels') this.d.company = def.company; // app was renamed
     return this.d;
   },

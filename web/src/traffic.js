@@ -4,6 +4,7 @@
 // hazards, tractors with trolleys, pedestrians crossing at zebras in towns, and roaming animals.
 import * as THREE from 'three';
 import { buildVehicle, buildAnimal, buildPerson } from './models.js';
+import { walkPose, idlePose } from './people.js';
 import { rng, clamp, canvasTex } from './util.js';
 import { DS } from './road.js';
 
@@ -146,10 +147,10 @@ export class Traffic {
           if (near(bus.s, bus.lat, bus.v, bus.dirSign || 1)) safe = false;
           for (const o of this.list) if (near(o.s, o.lat, o.v, o.dir)) { safe = false; break; }
         }
-        if (safe) p.lat += clamp(p.to - p.lat, -p.v * dt, p.v * dt);
+        if (safe) { const st = clamp(p.to - p.lat, -p.v * dt, p.v * dt); p.lat += st; walkPose(p.mesh, Math.abs(st)); } else idlePose(p.mesh, dt);
       }
       road.pointAt(p.s, p.lat, this.pos);
-      p.mesh.position.set(this.pos.x, this.pos.y + 0.04 + (p.wait > 0 ? 0 : Math.abs(Math.sin(this.t * 8 + i)) * 0.04), this.pos.z);
+      p.mesh.position.set(this.pos.x, this.pos.y + 0.04, this.pos.z);
       p.mesh.rotation.y = this.pos.h + (p.to > p.lat ? -Math.PI / 2 : Math.PI / 2);
       if (Math.abs(p.to - p.lat) < 0.05 || Math.abs(p.s - bus.s) > 500) { this.scene.remove(p.mesh); this.peds.splice(i, 1); }
     }

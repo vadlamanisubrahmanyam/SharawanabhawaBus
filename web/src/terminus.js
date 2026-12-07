@@ -6,7 +6,7 @@ import * as THREE from 'three';
 import { DS } from './road.js';
 import { canvasTex, rng } from './util.js';
 import { buildVehicle, MAT } from './vehicles.js';
-import { buildPerson } from './models.js';
+import { bakedPerson } from './people.js';
 
 // Layout (d from the road edge, bay side): boundary wall with ENTRY / EXIT gates, driveway d 0.4..9.5,
 // bus bay lane centred d 11.2 alongside the island platform (d 13..19), station building d 19..27.5,
@@ -230,10 +230,12 @@ export function buildTerminus(scene, road, sT, name, opt) {
     st.add(mesh(new THREE.CylinderGeometry(0.03, 0.03, 2.1, 6).translate(0, 1.05, 0.48), MAT.trim()));
     put(st, P1 - 3, plat1 - 1.4, py);
   }
-  for (let k = 0; k < 12; k++) {
+  // crowd on the platform (baked: one draw call each): standing, on the phone, and seated on the benches
+  for (let k = 0; k < (opt.quality === 'low' ? 10 : 18); k++) {
     let s = P0 + 2 + R() * (P1 - P0 - 4); if (Math.abs(s - bayS) < 5) s += 10;
-    const p = buildPerson(R); put(p, s, plat0 + 1.5 + R() * 3.5, py, R() * 6.28);
+    const p = bakedPerson(R, india, R() < 0.25 ? 'phone' : 'stand'); put(p, s, plat0 + 1.5 + R() * 3.2, py, R() * 6.28);
   }
+  for (let s = P0 + 4; s < P1 - 2; s += 5) { if (Math.abs(s - sT) < 3) continue; for (const e of [-0.55, 0.55]) if (R() < 0.6) put(bakedPerson(R, india, 'sit'), s + e, plat1 - 1.32, py, Math.PI); }
 
   // ---- buses: one waiting on platform 2, others on the angled bays ----
   const parked = buildVehicle('bus', R, india, night);
