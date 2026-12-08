@@ -474,7 +474,9 @@ export class UI {
       const prevQ = s.quality; s[k] = v; this.store.save();
       if (k === 'volume') this.audio.setVolume(v);
       if (k === 'quality' && prevQ !== v && this.game) this.game.makeRenderer();
+      if (k === 'res' || k === 'quality') this.store.d.perfTune = 0; // a manual graphics choice clears the automatic smooth mode
       if (k === 'res' && this.game) { this.game.prScale = 1; this.game.resize(); }
+      if ((k === 'res' || k === 'quality') && this.game && this.game.mirrorCam) { this.game.applyTune(); this.game.resize(); }
       if ((k === 'res' || k === 'quality') && this.game) { const ri = document.getElementById('resinfo'); if (ri) ri.textContent = resHint(this.game); }
       b.parentElement.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b));
     });

@@ -64,7 +64,7 @@ input[type=color]{width:64px;height:38px;border:none;background:none;padding:0}
 #loading .spin{font-size:64px;animation:drive 1s ease-in-out infinite alternate}
 @keyframes drive{from{transform:translateX(-30px)}to{transform:translateX(30px)}}
 /* HUD */
-.hud{position:absolute;inset:0;pointer-events:auto}
+.hud{position:absolute;inset:0 env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px);pointer-events:auto}
 .hud button,.hud .pedal{touch-action:none}
 .top{position:absolute;top:8px;left:8px;right:170px;display:flex;gap:6px;flex-wrap:wrap;align-items:center}
 .pill{background:rgba(0,0,0,.55);border-radius:18px;padding:5px 11px;font-size:14px;white-space:nowrap}

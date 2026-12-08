@@ -95,7 +95,7 @@ export class Game {
     const cw = Math.min(w * 0.26, 380), ch = cw * 0.56;
     this.mirrorQuads[2].position.set(w / 2, y - mh / 2 - ch / 2 - 8, 0); this.mirrorQuads[2].scale.set(cw, ch, 1);
     // sharp mirrors: render target = on-screen size x pixel ratio, MSAA + half-float (HDR highlights like the main view)
-    const q = this.store.d.settings.quality, k = q === 'low' ? 0.6 : q === 'med' ? 0.85 : 1;
+    const q = this.store.d.settings.quality, k = (q === 'low' ? 0.6 : q === 'med' ? 0.85 : 1) * (this.tune() >= 1 ? 0.65 : 1);
     const gl2 = this.renderer.capabilities.isWebGL2;
     for (const rt of this.mirrorRT) rt.dispose();
     this.mirrorRT = [[mw, mh], [mw, mh], [cw, ch]].map(([a, b2]) => {
@@ -267,6 +267,7 @@ export class Game {
     const far = FOG[q] * (MOBILE && q !== 'ultra' ? 0.85 : 1) * W.fog;
     scn.fog = new THREE.Fog(fogC, Math.min(60, far * 0.2), far);
     this.camera.far = far * 1.3 + 100; this.camera.updateProjectionMatrix();
+    this.fogFar0 = far; this.applyTune();
     // sky dome
     const skyMat = new THREE.ShaderMaterial({
       side: THREE.BackSide, depthWrite: false, fog: false,
@@ -1125,10 +1126,33 @@ export class Game {
     this.resT = (this.resT || 0) + dt; if (this.resT < 1) return;
     this.resT = 0;
     if (document.hidden || (this.store.d.settings.res || 'auto') !== 'auto') return;
-    const lo = Math.min(1, Math.max(0.7, 1 / (this.prCap || 1))), base = Math.max(this.vsync, 8.3); // never below 1 render pixel per screen point (that blurs)
+    // never below 1 render pixel per screen point (that blurs) — unless the device needed smooth-mode level 2+
+    const tune = this.tune(), floorPx = tune >= 2 ? 0.8 : 1;
+    const lo = Math.min(1, Math.max(0.6, floorPx / (this.prCap || 1))), base = Math.max(this.vsync, 8.3);
     let s = this.prScale;
-    if (this.ftAvg > base * 1.45) s = Math.max(lo, s - 0.1); else if (this.ftAvg < base * 1.1) s = Math.min(1, s + 0.05);
+    const slow = this.ftAvg > base * 1.45;
+    if (slow) s = Math.max(lo, s - 0.1); else if (this.ftAvg < base * 1.1) s = Math.min(1, s + 0.05);
     if (s !== this.prScale) { this.prScale = s; this.resize(); }
+    // smooth mode: still slow at the resolution floor for ~5 s of driving -> step down hidden costs (remembered per device)
+    this.slowT = slow && s <= lo + 1e-6 && this.g && this.g.t > 8 ? (this.slowT || 0) + 1 : 0;
+    if (this.slowT >= 5 && tune < 3) { this.slowT = 0; this.setTune(tune + 1, true); }
+  }
+
+  // smooth-mode level for this device (Auto resolution only): 1 lighter mirrors, 2 lower pixel floor, 3 shorter draw distance
+  tune() { return (this.store.d.settings.res || 'auto') === 'auto' ? (this.store.d.perfTune || 0) : 0; }
+  setTune(n, announce) {
+    this.store.d.perfTune = n; this.store.save();
+    this.applyTune(); this.resize();
+    if (announce) this.toast(`⚡ Smooth mode ${n}/3 for this device: ${['', 'lighter mirrors', 'slightly lower resolution', 'shorter draw distance'][n]} (Settings → Graphics resets it)`, 4);
+  }
+  applyTune() {
+    const t = this.tune(), q = this.store.d.settings.quality;
+    this.mirrorCam[0].far = this.mirrorCam[1].far = t >= 1 ? 220 : q === 'low' ? 300 : 700;
+    this.mirrorCam.forEach((c) => c.updateProjectionMatrix());
+    if (this.scene && this.scene.fog && this.fogFar0) {
+      const k = t >= 3 ? 0.68 : 1;
+      this.scene.fog.far = this.fogFar0 * k; this.camera.far = this.fogFar0 * k * 1.3 + 100; this.camera.updateProjectionMatrix();
+    }
   }
 
   render() {
@@ -1148,8 +1172,8 @@ export class Game {
     const extV = ud.ext.visible, intV = ud.int.visible;
     ud.ext.visible = true; ud.int.visible = false;
     const parts = this.particles, pv = parts && parts.visible; if (parts) parts.visible = false;
-    if (showM && (q !== 'low' || this.mirrorFrame % 2 === 0)) {
-      const which = (this.mirrorFrame >> (q === 'low' ? 1 : 0)) & 1;
+    if (showM && ((q !== 'low' && this.tune() < 1) || this.mirrorFrame % 2 === 0)) {
+      const which = (this.mirrorFrame >> (q === 'low' || this.tune() >= 1 ? 1 : 0)) & 1;
       ud.mirrorPos.forEach((mp, k) => {
         if (!both && k !== which) return;
         const mc = this.mirrorCam[k];
